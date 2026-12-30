@@ -1,17 +1,22 @@
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use chrono::Utc;
+use deadpool_redis::Pool as RedisPool;
 use jsonwebtoken::{
     decode, decode_header, encode, Algorithm as JwtAlgorithm, DecodingKey, EncodingKey, Header,
     Validation,
 };
+use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
+use validator::ValidateEmail;
 
 use crate::config::AppConfig;
 use crate::errors::AppError;
 use crate::models::{Developer, DeveloperId, WorkspaceRole};
 use crate::repositories::db::{begin_tx, commit_tx};
+use crate::repositories::redis_ephemeral::PendingDeveloperRegistration;
 use crate::repositories::signing_keys::SigningKeyRecord;
 use crate::repositories::{
     redis_ephemeral, redis_keys, signing_keys as key_repo, tenants as tenant_repo,
@@ -19,7 +24,9 @@ use crate::repositories::{
 use crate::services::developer_security::{
     self, devices, factors, risk, verification, SignInClient,
 };
+use crate::services::email;
 use crate::services::signing_keys::{self, EcPublicJwk};
+use crate::services::tokens::hash_token;
 use crate::AppState;
 
 pub const DEV_SESSION_COOKIE: &str = "dev_session_token";
@@ -46,6 +53,13 @@ pub struct DeveloperProfileResponse {
     pub email_verified: bool,
     pub status: String,
     pub created_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeveloperSignUpInitiatedResponse {
+    pub status: String,
+    pub email: String,
+    pub message: String,
 }
 
 impl From<Developer> for DeveloperProfileResponse {
@@ -172,17 +186,33 @@ pub fn clear_dev_auth_cookies(jar: CookieJar, config: &AppConfig) -> CookieJar {
     jar.add(clear_dev.build())
 }
 
-pub async fn register_developer(
+fn generate_otp_code() -> String {
+    let mut bytes = [0u8; 4];
+    OsRng.fill_bytes(&mut bytes);
+    let num = u32::from_be_bytes(bytes);
+    format!("{:06}", (num % 900_000) + 100_000)
+}
+
+fn constant_time_str_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    ab.ct_eq(bb).into()
+}
+
+pub async fn initiate_developer_sign_up(
     db: &PgPool,
+    redis: &RedisPool,
     config: &AppConfig,
-    email: &str,
+    email_raw: &str,
     password: &str,
     display_name: &str,
     workspace_name: Option<&str>,
-    client: SignInClient<'_>,
-) -> Result<(DeveloperProfileResponse, String), AppError> {
-    let normalized_email = redis_ephemeral::normalize_email(email);
-    if !normalized_email.contains('@') || normalized_email.len() < 5 {
+) -> Result<(DeveloperSignUpInitiatedResponse, String), AppError> {
+    let normalized_email = redis_ephemeral::normalize_email(email_raw);
+    if normalized_email.len() > 254 || !normalized_email.validate_email() {
         return Err(AppError::Validation(
             "Valid email address is required".to_string(),
         ));
@@ -193,6 +223,29 @@ pub async fn register_developer(
         ));
     }
 
+    let clean_name = display_name.trim();
+    if clean_name.is_empty()
+        || clean_name.chars().count() > 100
+        || clean_name.chars().any(char::is_control)
+    {
+        return Err(AppError::Validation(
+            "Enter a valid display name between 1 and 100 characters".to_string(),
+        ));
+    }
+
+    let ws_name = match workspace_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => {
+            if !(2..=120).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+                return Err(AppError::Validation(
+                    "Use 2 to 120 characters and no control characters in the workspace name"
+                        .to_string(),
+                ));
+            }
+            name.to_string()
+        }
+        None => format!("{clean_name}'s Workspace"),
+    };
+
     if tenant_repo::find_developer_by_email(db, &normalized_email)
         .await?
         .is_some()
@@ -200,51 +253,50 @@ pub async fn register_developer(
         return Err(AppError::EmailAlreadyExists);
     }
 
+    let is_prod =
+        std::env::var("APP_ENV").is_ok_and(|value| value.trim().eq_ignore_ascii_case("production"));
+    if is_prod && !email::smtp_configured(config) {
+        return Err(AppError::Validation(
+            "Verification email delivery is unavailable".to_string(),
+        ));
+    }
+
     let password_hash = hash_password_async(password.to_string()).await?;
+    let code = generate_otp_code();
+    let ttl_secs = config.verification_code_expiry_secs.clamp(300, 1800);
+    let pending = PendingDeveloperRegistration {
+        email: normalized_email.clone(),
+        display_name: clean_name.to_string(),
+        workspace_name: ws_name,
+        password_hash,
+        code_hash: hash_token(&code),
+        attempts: 0,
+    };
 
-    let clean_name = display_name.trim();
-    let ws_name = workspace_name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            if clean_name.is_empty() {
-                "Personal Workspace".to_string()
-            } else {
-                format!("{clean_name}'s Workspace")
-            }
-        });
-    let ws_slug = format!("ws-{}", &Uuid::new_v4().simple().to_string()[..12]);
+    redis_ephemeral::store_pending_developer_registration(redis, &pending, ttl_secs).await?;
 
-    let active_key = signing_keys::ensure_active_signing_key(db, config).await?;
-    let mut tx = begin_tx(db).await?;
-    let developer = tenant_repo::create_developer(
-        &mut *tx,
+    if let Err(err) = email::send_developer_verification_email(
+        config,
         &normalized_email,
         clean_name,
-        Some(&password_hash),
+        &code,
+        ttl_secs,
     )
-    .await?;
-    let workspace = tenant_repo::create_workspace(&mut *tx, &ws_slug, &ws_name).await?;
-    tenant_repo::add_workspace_member(&mut *tx, workspace.id, developer.id, WorkspaceRole::Owner)
-        .await?;
-    tenant_repo::record_control_audit_log(
-        &mut *tx,
-        None,
-        developer.id,
-        "DEVELOPER_REGISTERED",
-        "developer",
-        Some(developer.id.into_inner()),
-        serde_json::json!({ "workspace_id": workspace.id }),
-    )
-    .await?;
-    let session_id = Uuid::new_v4();
-    let expires_at = session_expiry(config);
-    let token = issue_developer_token(active_key, &developer, config, session_id, expires_at)?;
-    developer_security::create_session(&mut tx, session_id, developer.id, expires_at, client, None)
-        .await?;
-    commit_tx(tx).await?;
-    Ok((DeveloperProfileResponse::from(developer), token))
+    .await
+    {
+        let _ =
+            redis_ephemeral::remove_pending_developer_registration(redis, &normalized_email).await;
+        return Err(err);
+    }
+
+    Ok((
+        DeveloperSignUpInitiatedResponse {
+            status: "pending_verification".to_string(),
+            email: normalized_email,
+            message: "Verification code sent to your email address".to_string(),
+        },
+        code,
+    ))
 }
 
 fn session_expiry(config: &AppConfig) -> chrono::DateTime<Utc> {
