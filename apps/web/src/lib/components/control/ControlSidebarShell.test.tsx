@@ -227,6 +227,9 @@ it('hides the Applications list from the sidebar when viewing an application con
     within(sidebar).queryByRole('button', { name: 'New application' })
   ).not.toBeInTheDocument();
   expect(within(sidebar).getByRole('button', { name: 'Overview' })).toBeInTheDocument();
+  expect(
+    within(sidebar).queryByRole('button', { name: 'Account Security' })
+  ).not.toBeInTheDocument();
   expect(within(sidebar).getByRole('group', { name: 'Environment switcher' })).toBeInTheDocument();
   expect(await within(sidebar).findByText('4')).toBeInTheDocument();
 

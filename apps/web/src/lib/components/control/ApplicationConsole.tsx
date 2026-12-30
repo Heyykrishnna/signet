@@ -304,15 +304,6 @@ export function ApplicationConsole({
                     <span>Audit Logs</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={activeSection === 'security'}
-                    onClick={() => selectNav('security')}
-                  >
-                    <ControlIcon name="security" />
-                    <span>Account Security</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
