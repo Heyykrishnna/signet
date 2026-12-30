@@ -44,6 +44,14 @@ pub fn global_pending_registration_key(normalized_email: &str) -> String {
     global_key("pending_reg", normalized_email)
 }
 
+pub fn global_dev_pending_registration_key(normalized_email: &str) -> String {
+    global_key("dev_pending_reg", normalized_email)
+}
+
+pub fn global_dev_pending_resend_cooldown_key(normalized_email: &str) -> String {
+    global_key("dev_pending_resend", normalized_email)
+}
+
 pub fn global_social_oauth_state_key(state_hash: &str) -> String {
     global_key("social_oauth_state", state_hash)
 }
