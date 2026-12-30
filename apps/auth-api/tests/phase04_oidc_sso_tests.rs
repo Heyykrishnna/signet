@@ -1,5 +1,9 @@
+#[allow(dead_code)]
 #[path = "support/database_guard.rs"]
 mod database_guard;
+#[allow(dead_code)]
+#[path = "support/mod.rs"]
+mod support;
 
 use auth_api::models::EnrollmentPolicy;
 use auth_api::services::oidc_provider::{
@@ -291,6 +295,31 @@ mod live_postgres_phase04_tests {
             ))
             .unwrap();
         let res = send_request(app, sign_up).await;
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        crate::support::set_pending_developer_otp_for_test(
+            &state.config.redis_url,
+            &dev_email,
+            "123456",
+        )
+        .await;
+
+        let res = send_request(
+            app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/control/auth/sign-up/verify")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": dev_email,
+                        "code": "123456"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
         assert_eq!(res.status(), StatusCode::CREATED);
 
         let dev_cookie = extract_cookie_pair(&res, "dev_session_token").unwrap();
