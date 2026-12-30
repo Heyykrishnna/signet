@@ -299,6 +299,101 @@ pub async fn initiate_developer_sign_up(
     ))
 }
 
+pub async fn verify_developer_sign_up(
+    db: &PgPool,
+    redis: &RedisPool,
+    config: &AppConfig,
+    email_raw: &str,
+    code: &str,
+    client: SignInClient<'_>,
+) -> Result<(DeveloperProfileResponse, String), AppError> {
+    let normalized_email = redis_ephemeral::normalize_email(email_raw);
+    if normalized_email.len() > 254 || !normalized_email.validate_email() {
+        return Err(AppError::Validation(
+            "Valid email address is required".to_string(),
+        ));
+    }
+
+    let trimmed_code = code.trim();
+    if trimmed_code.len() != 6 || !trimmed_code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(AppError::Validation(
+            "Enter the 6-digit verification code".to_string(),
+        ));
+    }
+
+    let Some(pending) =
+        redis_ephemeral::get_pending_developer_registration(redis, &normalized_email).await?
+    else {
+        return Err(AppError::Validation(
+            "Verification code is invalid or expired".to_string(),
+        ));
+    };
+
+    let candidate_hash = hash_token(trimmed_code);
+    if !constant_time_str_eq(&pending.code_hash, &candidate_hash) {
+        let ttl_secs = config.verification_code_expiry_secs.clamp(300, 1800);
+        let attempts = redis_ephemeral::update_pending_developer_registration_attempts(
+            redis,
+            &normalized_email,
+            pending,
+            ttl_secs,
+        )
+        .await?;
+        if attempts >= 5 {
+            return Err(AppError::Validation(
+                "Too many invalid verification attempts; please request a new code".to_string(),
+            ));
+        }
+        return Err(AppError::Validation(
+            "Invalid verification code".to_string(),
+        ));
+    }
+
+    let _ = redis_ephemeral::remove_pending_developer_registration(redis, &normalized_email).await;
+    let _ = redis_ephemeral::clear_developer_resend_cooldown(redis, &normalized_email).await;
+
+    let active_key = signing_keys::ensure_active_signing_key(db, config).await?;
+    let ws_slug = format!("ws-{}", &Uuid::new_v4().simple().to_string()[..12]);
+
+    let mut tx = begin_tx(db).await?;
+    if tenant_repo::find_developer_by_email(&mut *tx, &normalized_email)
+        .await?
+        .is_some()
+    {
+        return Err(AppError::EmailAlreadyExists);
+    }
+
+    let developer = tenant_repo::create_verified_developer(
+        &mut *tx,
+        &normalized_email,
+        &pending.display_name,
+        Some(&pending.password_hash),
+    )
+    .await?;
+    let workspace =
+        tenant_repo::create_workspace(&mut *tx, &ws_slug, &pending.workspace_name).await?;
+    tenant_repo::add_workspace_member(&mut *tx, workspace.id, developer.id, WorkspaceRole::Owner)
+        .await?;
+    tenant_repo::record_control_audit_log(
+        &mut *tx,
+        None,
+        developer.id,
+        "DEVELOPER_REGISTERED",
+        "developer",
+        Some(developer.id.into_inner()),
+        serde_json::json!({ "workspace_id": workspace.id, "email_verified": true }),
+    )
+    .await?;
+
+    let session_id = Uuid::new_v4();
+    let expires_at = session_expiry(config);
+    let token = issue_developer_token(active_key, &developer, config, session_id, expires_at)?;
+    developer_security::create_session(&mut tx, session_id, developer.id, expires_at, client, None)
+        .await?;
+    commit_tx(tx).await?;
+    Ok((DeveloperProfileResponse::from(developer), token))
+}
+
 fn session_expiry(config: &AppConfig) -> chrono::DateTime<Utc> {
     Utc::now() + chrono::Duration::seconds(config.jwt_refresh_expiry_secs as i64)
 }
