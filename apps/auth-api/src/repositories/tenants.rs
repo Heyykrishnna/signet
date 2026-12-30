@@ -51,6 +51,31 @@ where
     Ok(developer)
 }
 
+pub async fn create_verified_developer<'e, E>(
+    executor: E,
+    email: &str,
+    display_name: &str,
+    password_hash: Option<&str>,
+) -> Result<Developer, AppError>
+where
+    E: PgExecutor<'e>,
+{
+    let developer = sqlx::query_as::<_, Developer>(
+        r#"
+        INSERT INTO developers (email, display_name, password_hash, email_verified)
+        VALUES ($1, $2, $3, TRUE)
+        RETURNING id, email, password_hash, display_name, email_verified, status, created_at, updated_at
+        "#,
+    )
+    .bind(normalize_email(email))
+    .bind(display_name)
+    .bind(password_hash)
+    .fetch_one(executor)
+    .await?;
+
+    Ok(developer)
+}
+
 pub async fn find_developer_by_email<'e, E>(
     executor: E,
     email: &str,
