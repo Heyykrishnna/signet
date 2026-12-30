@@ -86,6 +86,11 @@ impl FromRequestParts<AppState> for AuthenticatedDeveloper {
                 "Developer account is suspended or inactive".to_string(),
             ));
         }
+        if !developer.email_verified {
+            return Err(AppError::Forbidden(
+                "Verify your email address before accessing workspaces".to_string(),
+            ));
+        }
 
         let authenticated = Self {
             developer_id,
