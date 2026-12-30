@@ -14,6 +14,7 @@ import type {
   CredentialType,
   DeveloperAuthResponse,
   DeveloperProfile,
+  DeveloperSignUpInitiatedResponse,
   EnrollmentPolicy,
   EnvironmentAnalyticsDto,
   EnvironmentKind,
@@ -77,7 +78,14 @@ export const controlApi = {
   signUp: (
     payload: { email: string; password: string; display_name: string; workspace_name?: string },
     options?: RequestOptions
-  ) => apiClient.post<DeveloperAuthResponse>('/v1/control/auth/sign-up', payload, options),
+  ) =>
+    apiClient.post<DeveloperSignUpInitiatedResponse>('/v1/control/auth/sign-up', payload, options),
+
+  verifySignUp: (payload: { email: string; code: string }, options?: RequestOptions) =>
+    apiClient.post<DeveloperAuthResponse>('/v1/control/auth/sign-up/verify', payload, options),
+
+  resendSignUpOtp: (payload: { email: string }, options?: RequestOptions) =>
+    apiClient.post<{ message: string }>('/v1/control/auth/sign-up/resend-otp', payload, options),
 
   signIn: (
     payload: { email: string; password: string; second_factor_code?: string },
