@@ -1,5 +1,9 @@
+#[allow(dead_code)]
 #[path = "support/database_guard.rs"]
 mod database_guard;
+#[allow(dead_code)]
+#[path = "support/mod.rs"]
+mod support;
 
 #[cfg(test)]
 mod live_interactions {
@@ -166,6 +170,24 @@ mod live_interactions {
             ))
             .unwrap();
         let res = send(app, sign_up).await;
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        crate::support::set_pending_developer_otp_for_test(&live_redis_url(), &dev_email, "123456")
+            .await;
+
+        let verify = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/control/auth/sign-up/verify")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "email": dev_email,
+                    "code": "123456"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let res = send(app, verify).await;
         assert_eq!(res.status(), StatusCode::CREATED);
 
         let mut dev_cookie = String::new();
