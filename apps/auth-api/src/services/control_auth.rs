@@ -498,6 +498,11 @@ pub async fn login_developer(
         });
     };
     let developer = account.ok_or(AppError::InvalidCredentials)?;
+    if !developer.email_verified {
+        return Err(AppError::Forbidden(
+            "Verify your email address before signing in".to_string(),
+        ));
+    }
 
     let active_key = signing_keys::ensure_active_signing_key(db, config).await?;
     let session_id = Uuid::new_v4();
