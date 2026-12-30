@@ -9,6 +9,17 @@ use crate::middleware::{api_rate_limit_layer, auth_rate_limit_layer, sensitive_r
 use crate::AppState;
 
 pub fn control_routes() -> Router<AppState> {
+    let verification_routes = Router::new()
+        .route(
+            "/auth/sign-up/verify",
+            post(control_plane::developer_verify_sign_up),
+        )
+        .route(
+            "/auth/sign-up/resend-otp",
+            post(control_plane::developer_resend_sign_up_otp),
+        )
+        .layer(sensitive_rate_limit_layer());
+
     let auth_routes = Router::new()
         .route("/auth/sign-up", post(control_plane::developer_sign_up))
         .route("/auth/sign-in", post(control_plane::developer_sign_in))
@@ -262,6 +273,7 @@ pub fn control_routes() -> Router<AppState> {
         .layer(api_rate_limit_layer());
 
     Router::new()
+        .merge(verification_routes)
         .merge(auth_routes)
         .nest("/auth/security", account_security)
         .merge(credential_mutation_routes)
