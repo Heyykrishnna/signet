@@ -385,6 +385,18 @@ describe('controlApi complete matrix coverage', () => {
       '/v1/control/auth/sign-up'
     ],
     [
+      'verifySignUp',
+      () => controlApi.verifySignUp({ email: 'd@b.test', code: '123456' }),
+      'post',
+      '/v1/control/auth/sign-up/verify'
+    ],
+    [
+      'resendSignUpOtp',
+      () => controlApi.resendSignUpOtp({ email: 'd@b.test' }),
+      'post',
+      '/v1/control/auth/sign-up/resend-otp'
+    ],
+    [
       'signIn',
       () => controlApi.signIn({ email: 'd@b.test', password: 'p', second_factor_code: '123456' }),
       'post',
