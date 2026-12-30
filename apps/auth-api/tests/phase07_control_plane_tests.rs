@@ -165,6 +165,8 @@ mod live_phase07_control_plane_suite {
             smtp_pass: None,
             smtp_from: "noreply@example.test".to_string(),
             smtp_from_name: "Auth Platform".to_string(),
+            resend_api_key: None,
+            brevo_api_key: None,
         });
         let state = AppState {
             db: db.clone(),

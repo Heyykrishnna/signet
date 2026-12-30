@@ -214,6 +214,8 @@ fn test_cookie_helpers() {
         smtp_pass: Some("testpass".to_string()),
         smtp_from: "Dradix <support@dradix.dev>".to_string(),
         smtp_from_name: "Dradix".to_string(),
+        resend_api_key: None,
+        brevo_api_key: None,
     };
 
     let session_cookie = build_session_cookie(&config, "access_token_val".to_string());
@@ -918,6 +920,8 @@ async fn test_live_smtp_send() {
         smtp_pass: None,
         smtp_from: "SecureAuth <no-reply@example.com>".to_string(),
         smtp_from_name: "SecureAuth".to_string(),
+        resend_api_key: None,
+        brevo_api_key: None,
     };
 
     let res = auth_api::services::email::send_registration_otp(

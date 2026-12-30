@@ -267,6 +267,8 @@ mod live_phase10_red_team_suite {
             smtp_pass: None,
             smtp_from: "Dradix <noreply@dradix.test>".to_string(),
             smtp_from_name: "Dradix".to_string(),
+            resend_api_key: None,
+            brevo_api_key: None,
         }
     }
 

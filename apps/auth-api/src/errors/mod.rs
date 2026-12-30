@@ -92,6 +92,9 @@ pub enum AppError {
     #[error("OIDC error: {0}")]
     OidcError(String),
 
+    #[error("{0}")]
+    EmailDelivery(String),
+
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
 
@@ -168,6 +171,14 @@ impl AppError {
             AppError::OidcError(msg) => {
                 tracing::warn!(error = %msg, "OIDC provider error");
                 (StatusCode::BAD_GATEWAY, "OIDC_ERROR", msg.clone())
+            }
+            AppError::EmailDelivery(msg) => {
+                tracing::error!(error = %msg, "Email delivery failed");
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "EMAIL_DELIVERY_FAILED",
+                    msg.clone(),
+                )
             }
             AppError::Database(err) => {
                 tracing::error!(error = %err, "Database error");

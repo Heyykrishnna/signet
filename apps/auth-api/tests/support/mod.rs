@@ -3,6 +3,7 @@ use auth_api::repositories::{redis_ephemeral, redis_keys};
 use auth_api::services::tokens::hash_token;
 use deadpool_redis::{Config as RedisConfig, Runtime as RedisRuntime};
 
+#[allow(dead_code)]
 pub async fn set_pending_developer_otp_for_test(redis_url: &str, email: &str, otp: &str) {
     let pool = RedisConfig::from_url(redis_url)
         .create_pool(Some(RedisRuntime::Tokio1))
@@ -61,5 +62,7 @@ pub fn test_config(cookie_secure: bool) -> AppConfig {
         smtp_pass: None,
         smtp_from: "Dradix <noreply@dradix.test>".to_string(),
         smtp_from_name: "Dradix".to_string(),
+        resend_api_key: None,
+        brevo_api_key: None,
     }
 }

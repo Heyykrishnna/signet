@@ -87,6 +87,8 @@ fn oidc_test_config(secure: bool) -> AppConfig {
         smtp_pass: None,
         smtp_from: "Auth <no-reply@example.com>".to_string(),
         smtp_from_name: "Auth".to_string(),
+        resend_api_key: None,
+        brevo_api_key: None,
     }
 }
 

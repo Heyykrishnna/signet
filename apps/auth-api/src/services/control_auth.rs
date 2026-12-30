@@ -255,7 +255,7 @@ pub async fn initiate_developer_sign_up(
 
     let is_prod =
         std::env::var("APP_ENV").is_ok_and(|value| value.trim().eq_ignore_ascii_case("production"));
-    if is_prod && !email::smtp_configured(config) {
+    if is_prod && !email::email_delivery_configured(config) {
         return Err(AppError::Validation(
             "Verification email delivery is unavailable".to_string(),
         ));

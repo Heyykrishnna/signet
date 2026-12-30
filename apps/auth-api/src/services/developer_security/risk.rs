@@ -212,7 +212,7 @@ pub fn notify(
     } else {
         preferences.notify_new_sign_in
     };
-    if !requested || !email::smtp_configured(&state.config) {
+    if !requested || !email::email_delivery_configured(&state.config) {
         return;
     }
     let state = state.clone();

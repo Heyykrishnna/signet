@@ -20,7 +20,7 @@ pub struct DeliveryStatus {
 }
 
 pub fn delivery_status(state: &AppState) -> DeliveryStatus {
-    let email_configured = email::smtp_configured(&state.config);
+    let email_configured = email::email_delivery_configured(&state.config);
     DeliveryStatus {
         email_configured,
         recovery_configured: email_configured && console_origin(&state.config).is_ok(),
@@ -35,7 +35,7 @@ pub async fn request(state: &AppState, address: &str) -> Result<(), AppError> {
         ));
     }
     let origin = console_origin(&state.config)?;
-    if !email::smtp_configured(&state.config) {
+    if !email::email_delivery_configured(&state.config) {
         return Err(AppError::Validation(
             "Recovery email delivery is unavailable".to_string(),
         ));

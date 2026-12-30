@@ -38,6 +38,8 @@ pub struct AppConfig {
     pub smtp_pass: Option<String>,
     pub smtp_from: String,
     pub smtp_from_name: String,
+    pub resend_api_key: Option<String>,
+    pub brevo_api_key: Option<String>,
 }
 
 impl AppConfig {
@@ -195,6 +197,8 @@ impl AppConfig {
             .or_else(|_| read("SENDER_EMAIL"))
             .unwrap_or_else(|_| "Signet <support@signet.dev>".to_string());
         let smtp_from_name = read("SMTP_FROM_NAME").unwrap_or_else(|_| "Signet".to_string());
+        let resend_api_key = read("RESEND_API_KEY").ok().filter(|s| !s.trim().is_empty());
+        let brevo_api_key = read("BREVO_API_KEY").ok().filter(|s| !s.trim().is_empty());
 
         Ok(Self {
             host,
@@ -230,6 +234,8 @@ impl AppConfig {
             smtp_pass,
             smtp_from,
             smtp_from_name,
+            resend_api_key,
+            brevo_api_key,
         })
     }
 
@@ -300,5 +306,7 @@ impl Drop for AppConfig {
         self.google_client_secret.zeroize();
         self.github_client_secret.zeroize();
         self.smtp_pass.zeroize();
+        self.resend_api_key.zeroize();
+        self.brevo_api_key.zeroize();
     }
 }
