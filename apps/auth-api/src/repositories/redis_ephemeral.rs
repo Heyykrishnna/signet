@@ -445,6 +445,49 @@ pub async fn update_pending_developer_registration_attempts(
     Ok(attempts)
 }
 
+pub async fn claim_developer_resend_cooldown(
+    pool: &RedisPool,
+    email: &str,
+    cooldown_secs: u64,
+) -> Result<bool, AppError> {
+    let mut conn = pool
+        .get()
+        .await
+        .map_err(|e| AppError::Redis(e.to_string()))?;
+
+    let key = redis_keys::global_dev_pending_resend_cooldown_key(&normalize_email(email));
+    let set_result: Option<String> = redis::cmd("SET")
+        .arg(&key)
+        .arg("1")
+        .arg("EX")
+        .arg(cooldown_secs)
+        .arg("NX")
+        .query_async(&mut conn)
+        .await
+        .map_err(|e| AppError::Redis(e.to_string()))?;
+
+    Ok(set_result.is_some())
+}
+
+pub async fn clear_developer_resend_cooldown(
+    pool: &RedisPool,
+    email: &str,
+) -> Result<(), AppError> {
+    let mut conn = pool
+        .get()
+        .await
+        .map_err(|e| AppError::Redis(e.to_string()))?;
+
+    let key = redis_keys::global_dev_pending_resend_cooldown_key(&normalize_email(email));
+    let _: () = redis::cmd("DEL")
+        .arg(&key)
+        .query_async(&mut conn)
+        .await
+        .map_err(|e| AppError::Redis(e.to_string()))?;
+
+    Ok(())
+}
+
 pub async fn store_social_oauth_state(
     pool: &RedisPool,
     state_hash: &str,
