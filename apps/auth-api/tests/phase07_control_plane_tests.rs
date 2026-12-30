@@ -1,5 +1,9 @@
+#[allow(dead_code)]
 #[path = "support/database_guard.rs"]
 mod database_guard;
+#[allow(dead_code)]
+#[path = "support/mod.rs"]
+mod support;
 
 use auth_api::models::WorkspaceRole;
 use auth_api::services::control_ops::{
@@ -185,6 +189,29 @@ mod live_phase07_control_plane_suite {
                         "password": "StrongPassword123!",
                         "display_name": "Dev User",
                         "workspace_name": workspace
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            peer,
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        let redis_url =
+            std::env::var("TEST_REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6399".into());
+        crate::support::set_pending_developer_otp_for_test(&redis_url, email, "123456").await;
+
+        let res = send_request_from(
+            app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/control/auth/sign-up/verify")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": email,
+                        "code": "123456"
                     })
                     .to_string(),
                 ))
@@ -662,4 +689,5 @@ mod live_phase07_control_plane_suite {
                 .unwrap();
         assert_eq!(persisted, "Studio and Labs");
     }
+
 }
