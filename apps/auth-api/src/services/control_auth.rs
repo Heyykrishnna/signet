@@ -394,6 +394,54 @@ pub async fn verify_developer_sign_up(
     Ok((DeveloperProfileResponse::from(developer), token))
 }
 
+pub async fn resend_developer_sign_up_otp(
+    redis: &RedisPool,
+    config: &AppConfig,
+    email_raw: &str,
+) -> Result<(), AppError> {
+    let normalized_email = redis_ephemeral::normalize_email(email_raw);
+    if normalized_email.len() > 254 || !normalized_email.validate_email() {
+        return Err(AppError::Validation(
+            "Valid email address is required".to_string(),
+        ));
+    }
+
+    let allowed =
+        redis_ephemeral::claim_developer_resend_cooldown(redis, &normalized_email, 60).await?;
+    if !allowed {
+        return Err(AppError::TooManyRequests(
+            "Please wait before requesting another verification code".to_string(),
+        ));
+    }
+
+    let Some(mut pending) =
+        redis_ephemeral::get_pending_developer_registration(redis, &normalized_email).await?
+    else {
+        return Ok(());
+    };
+
+    let code = generate_otp_code();
+    let ttl_secs = config.verification_code_expiry_secs.clamp(300, 1800);
+    pending.code_hash = hash_token(&code);
+    pending.attempts = 0;
+
+    redis_ephemeral::store_pending_developer_registration(redis, &pending, ttl_secs).await?;
+    if let Err(err) = email::send_developer_verification_email(
+        config,
+        &normalized_email,
+        &pending.display_name,
+        &code,
+        ttl_secs,
+    )
+    .await
+    {
+        let _ = redis_ephemeral::clear_developer_resend_cooldown(redis, &normalized_email).await;
+        return Err(err);
+    }
+
+    Ok(())
+}
+
 fn session_expiry(config: &AppConfig) -> chrono::DateTime<Utc> {
     Utc::now() + chrono::Duration::seconds(config.jwt_refresh_expiry_secs as i64)
 }
