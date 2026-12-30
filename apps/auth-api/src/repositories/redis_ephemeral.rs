@@ -15,6 +15,16 @@ pub struct PendingRegistration {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PendingDeveloperRegistration {
+    pub email: String,
+    pub display_name: String,
+    pub workspace_name: String,
+    pub password_hash: String,
+    pub code_hash: String,
+    pub attempts: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct VerificationCodeData {
     pub user_id: Uuid,
     pub email: String,
@@ -344,6 +354,93 @@ pub async fn update_pending_registration_attempts(
         let _ = remove_pending_registration(pool, email).await;
     } else {
         store_pending_registration(pool, &registration, ttl_secs).await?;
+    }
+    Ok(attempts)
+}
+
+pub async fn store_pending_developer_registration(
+    pool: &RedisPool,
+    registration: &PendingDeveloperRegistration,
+    ttl_secs: u64,
+) -> Result<(), AppError> {
+    let mut conn = pool
+        .get()
+        .await
+        .map_err(|e| AppError::Redis(e.to_string()))?;
+
+    let key =
+        redis_keys::global_dev_pending_registration_key(&normalize_email(&registration.email));
+    let value =
+        serde_json::to_string(registration).map_err(|e| AppError::Internal(e.to_string()))?;
+
+    let _: () = redis::cmd("SETEX")
+        .arg(&key)
+        .arg(ttl_secs)
+        .arg(&value)
+        .query_async(&mut conn)
+        .await
+        .map_err(|e| AppError::Redis(e.to_string()))?;
+
+    Ok(())
+}
+
+pub async fn get_pending_developer_registration(
+    pool: &RedisPool,
+    email: &str,
+) -> Result<Option<PendingDeveloperRegistration>, AppError> {
+    let mut conn = pool
+        .get()
+        .await
+        .map_err(|e| AppError::Redis(e.to_string()))?;
+
+    let key = redis_keys::global_dev_pending_registration_key(&normalize_email(email));
+    let val: Option<String> = redis::cmd("GET")
+        .arg(&key)
+        .query_async(&mut conn)
+        .await
+        .map_err(|e| AppError::Redis(e.to_string()))?;
+
+    match val {
+        Some(json_str) => {
+            let data = serde_json::from_str::<PendingDeveloperRegistration>(&json_str)
+                .map_err(|e| AppError::Internal(e.to_string()))?;
+            Ok(Some(data))
+        }
+        None => Ok(None),
+    }
+}
+
+pub async fn remove_pending_developer_registration(
+    pool: &RedisPool,
+    email: &str,
+) -> Result<(), AppError> {
+    let mut conn = pool
+        .get()
+        .await
+        .map_err(|e| AppError::Redis(e.to_string()))?;
+
+    let key = redis_keys::global_dev_pending_registration_key(&normalize_email(email));
+    let _: () = redis::cmd("DEL")
+        .arg(&key)
+        .query_async(&mut conn)
+        .await
+        .map_err(|e| AppError::Redis(e.to_string()))?;
+
+    Ok(())
+}
+
+pub async fn update_pending_developer_registration_attempts(
+    pool: &RedisPool,
+    email: &str,
+    mut registration: PendingDeveloperRegistration,
+    ttl_secs: u64,
+) -> Result<u32, AppError> {
+    registration.attempts += 1;
+    let attempts = registration.attempts;
+    if attempts >= 5 {
+        let _ = remove_pending_developer_registration(pool, email).await;
+    } else {
+        store_pending_developer_registration(pool, &registration, ttl_secs).await?;
     }
     Ok(attempts)
 }
