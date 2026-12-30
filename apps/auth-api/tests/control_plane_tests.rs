@@ -1,5 +1,9 @@
+#[allow(dead_code)]
 #[path = "support/database_guard.rs"]
 mod database_guard;
+#[allow(dead_code)]
+#[path = "support/mod.rs"]
+mod support;
 
 use auth_api::models::EnvironmentKind;
 use auth_api::services::credentials::{
@@ -157,8 +161,10 @@ mod live_control_plane_http_suite {
     use uuid::Uuid;
 
     async fn send_request(app: &axum::Router, mut req: Request<Body>) -> axum::response::Response {
-        req.extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+        if req.extensions().get::<ConnectInfo<SocketAddr>>().is_none() {
+            req.extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+        }
         app.clone().oneshot(req).await.unwrap()
     }
 
@@ -235,7 +241,18 @@ mod live_control_plane_http_suite {
     }
 
     async fn register_dev_and_get_workspace(app: &axum::Router, email: &str) -> (String, String) {
-        let req = Request::builder()
+        static PEER_OCTET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(10);
+        let peer = SocketAddr::from((
+            [
+                127,
+                0,
+                2,
+                PEER_OCTET.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ],
+            40000,
+        ));
+
+        let mut req = Request::builder()
             .method(Method::POST)
             .uri("/v1/control/auth/sign-up")
             .header("content-type", "application/json")
@@ -248,7 +265,31 @@ mod live_control_plane_http_suite {
                 .to_string(),
             ))
             .unwrap();
+        req.extensions_mut().insert(ConnectInfo(peer));
         let res = send_request(app, req).await;
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        crate::support::set_pending_developer_otp_for_test(
+            "redis://127.0.0.1:6399",
+            email,
+            "123456",
+        )
+        .await;
+
+        let mut verify_req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/control/auth/sign-up/verify")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "email": email,
+                    "code": "123456"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        verify_req.extensions_mut().insert(ConnectInfo(peer));
+        let res = send_request(app, verify_req).await;
         assert_eq!(res.status(), StatusCode::CREATED);
         let body = read_json(res).await;
         let token = body["token"].as_str().unwrap().to_string();
