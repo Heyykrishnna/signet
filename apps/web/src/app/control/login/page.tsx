@@ -1,12 +1,12 @@
 'use client';
 
-import { Suspense, useEffect, useState, type FormEvent } from 'react';
+import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { enter, field, heading, intro, quiet, Submit, SwitchMode } from './access';
 import { addToast } from '$lib/components/Toast';
 import { ApiError } from '$lib/api/client';
-import { OtpInput } from '$lib/components/OtpInput';
+import { OtpInput, type OtpInputHandle } from '$lib/components/OtpInput';
 import { controlApi } from '$lib/api/control';
 import { workspaceAuthHref, workspaceReturnTo } from '$lib/control/navigation';
 import {
@@ -50,6 +50,11 @@ function WorkspaceForm({ mode, returnTo }: { mode: 'signin' | 'signup'; returnTo
   const [factorRequired, setFactorRequired] = useState(false);
   const [usingBackup, setUsingBackup] = useState(false);
   const [factorCode, setFactorCode] = useState('');
+  const [signUpStep, setSignUpStep] = useState<'form' | 'otp'>('form');
+  const [otpCode, setOtpCode] = useState('');
+  const [resendingOtp, setResendingOtp] = useState(false);
+  const [infoMessage, setInfoMessage] = useState('');
+  const otpInputRef = useRef<OtpInputHandle | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [workspaceName, setWorkspaceName] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -57,26 +62,49 @@ function WorkspaceForm({ mode, returnTo }: { mode: 'signin' | 'signup'; returnTo
   const [errorMessage, setErrorMessage] = useState('');
 
   useEffect(() => {
-    document.title = `${mode === 'signin' ? 'Workspace sign in' : 'Create workspace'} — Signet`;
-  }, [mode]);
+    document.title = `${
+      mode === 'signin'
+        ? 'Workspace sign in'
+        : signUpStep === 'otp'
+          ? 'Verify email'
+          : 'Create workspace'
+    } — Signet`;
+  }, [mode, signUpStep]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (submitting) return;
-    if (mode === 'signup' && !displayName.trim()) {
+    if (mode === 'signup' && signUpStep === 'form' && !displayName.trim()) {
       setErrorMessage('Enter your name.');
       return;
     }
     setErrorMessage('');
+    setInfoMessage('');
     setSubmitting(true);
     try {
+      if (mode === 'signup' && signUpStep === 'form') {
+        const initiated = await controlApi.signUp({
+          email: email.trim(),
+          password,
+          display_name: displayName.trim(),
+          workspace_name: workspaceName.trim() || undefined
+        });
+        setEmail(initiated.email);
+        setOtpCode('');
+        setSignUpStep('otp');
+        setInfoMessage(
+          initiated.message || `We sent a 6-digit verification code to ${initiated.email}.`
+        );
+        setSubmitting(false);
+        requestAnimationFrame(() => otpInputRef.current?.focus());
+        return;
+      }
+
       const auth =
         mode === 'signup'
-          ? await controlApi.signUp({
+          ? await controlApi.verifySignUp({
               email: email.trim(),
-              password,
-              display_name: displayName.trim(),
-              workspace_name: workspaceName.trim() || undefined
+              code: otpCode.trim()
             })
           : await controlApi.signIn({
               email: email.trim(),
@@ -102,11 +130,40 @@ function WorkspaceForm({ mode, returnTo }: { mode: 'signin' | 'signup'; returnTo
     }
   }
 
+  async function handleResendOtp() {
+    if (resendingOtp || submitting) return;
+    setErrorMessage('');
+    setInfoMessage('');
+    setResendingOtp(true);
+    try {
+      const res = await controlApi.resendSignUpOtp({ email: email.trim() });
+      setInfoMessage(res.message);
+      setOtpCode('');
+      requestAnimationFrame(() => otpInputRef.current?.focus());
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not resend verification code');
+    } finally {
+      setResendingOtp(false);
+    }
+  }
+
+  const isOtpStep = mode === 'signup' && signUpStep === 'otp';
+
   return (
     <div className={enter}>
-      <h1 className={heading}>{mode === 'signin' ? 'Workspace sign in' : 'Create workspace'}</h1>
+      <h1 className={heading}>
+        {mode === 'signin'
+          ? 'Workspace sign in'
+          : isOtpStep
+            ? 'Verify your email'
+            : 'Create workspace'}
+      </h1>
       <p className={intro}>
-        {mode === 'signin' ? 'Manage your applications and team.' : 'Get started with your team.'}
+        {mode === 'signin'
+          ? 'Manage your applications and team.'
+          : isOtpStep
+            ? `Enter the 6-digit confirmation code sent to ${email}.`
+            : 'Get started with your team.'}
       </p>
 
       {errorMessage && (
@@ -118,141 +175,199 @@ function WorkspaceForm({ mode, returnTo }: { mode: 'signin' | 'signup'; returnTo
         </div>
       )}
 
+      {infoMessage && !errorMessage && (
+        <div
+          className="mb-4 rounded-lg border border-emerald-400/25 bg-emerald-400/10 px-3 py-2 text-sm text-emerald-200"
+          role="status"
+        >
+          {infoMessage}
+        </div>
+      )}
+
       <form
         className="grid gap-4 [@media(max-height:740px)]:gap-2"
         onSubmit={(e) => void handleSubmit(e)}
       >
-        {mode === 'signup' && (
+        {isOtpStep ? (
+          <div className="grid gap-3">
+            <p className="text-[13px] font-medium text-zinc-200">Verification code</p>
+            <OtpInput
+              ref={otpInputRef}
+              value={otpCode}
+              onChange={setOtpCode}
+              disabled={submitting}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                className={`${quiet} min-h-9 cursor-pointer disabled:opacity-50`}
+                disabled={resendingOtp || submitting}
+                onClick={() => void handleResendOtp()}
+              >
+                {resendingOtp ? 'Sending code…' : 'Resend code'}
+              </button>
+              <button
+                type="button"
+                className={`${quiet} min-h-9 cursor-pointer text-zinc-400 hover:text-zinc-200`}
+                disabled={submitting}
+                onClick={() => {
+                  setSignUpStep('form');
+                  setOtpCode('');
+                  setErrorMessage('');
+                  setInfoMessage('');
+                }}
+              >
+                Use a different email
+              </button>
+            </div>
+          </div>
+        ) : (
           <>
+            {mode === 'signup' && (
+              <>
+                <div className="grid gap-1.5">
+                  <label
+                    className="text-[13px] font-medium text-zinc-200"
+                    htmlFor="dev-display-name"
+                  >
+                    Your name
+                  </label>
+                  <input
+                    id="dev-display-name"
+                    autoComplete="name"
+                    type="text"
+                    className={field}
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.currentTarget.value)}
+                    placeholder="Ada Lovelace"
+                    required
+                  />
+                </div>
+
+                <div className="grid gap-1.5">
+                  <label
+                    className="text-[13px] font-medium text-zinc-200"
+                    htmlFor="dev-workspace-name"
+                  >
+                    Workspace name (optional)
+                  </label>
+                  <input
+                    id="dev-workspace-name"
+                    autoComplete="organization"
+                    type="text"
+                    className={field}
+                    value={workspaceName}
+                    onChange={(e) => setWorkspaceName(e.currentTarget.value)}
+                    placeholder="Acme Engineering"
+                  />
+                </div>
+              </>
+            )}
+
             <div className="grid gap-1.5">
-              <label className="text-[13px] font-medium text-zinc-200" htmlFor="dev-display-name">
-                Your name
+              <label className="text-[13px] font-medium text-zinc-200" htmlFor="dev-email">
+                Email address
               </label>
               <input
-                id="dev-display-name"
-                autoComplete="name"
-                type="text"
+                id="dev-email"
+                type="email"
                 className={field}
-                value={displayName}
-                onChange={(e) => setDisplayName(e.currentTarget.value)}
-                placeholder="Ada Lovelace"
+                value={email}
+                onChange={(e) => setEmail(e.currentTarget.value)}
+                placeholder="you@company.com"
+                autoComplete="email"
                 required
               />
             </div>
 
             <div className="grid gap-1.5">
-              <label className="text-[13px] font-medium text-zinc-200" htmlFor="dev-workspace-name">
-                Workspace name (optional)
-              </label>
-              <input
-                id="dev-workspace-name"
-                autoComplete="organization"
-                type="text"
-                className={field}
-                value={workspaceName}
-                onChange={(e) => setWorkspaceName(e.currentTarget.value)}
-                placeholder="Acme Engineering"
-              />
-            </div>
-          </>
-        )}
-
-        <div className="grid gap-1.5">
-          <label className="text-[13px] font-medium text-zinc-200" htmlFor="dev-email">
-            Email address
-          </label>
-          <input
-            id="dev-email"
-            type="email"
-            className={field}
-            value={email}
-            onChange={(e) => setEmail(e.currentTarget.value)}
-            placeholder="you@company.com"
-            autoComplete="email"
-            required
-          />
-        </div>
-
-        <div className="grid gap-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-1">
-            <label className="text-[13px] font-medium text-zinc-200" htmlFor="dev-password">
-              Password
-            </label>
-            {mode === 'signin' && (
-              <Link scroll={false} href="/control/login/recovery" className={quiet}>
-                Forgot password?
-              </Link>
-            )}
-          </div>
-          <div className="relative">
-            <input
-              id="dev-password"
-              minLength={mode === 'signup' ? 8 : undefined}
-              type={showPassword ? 'text' : 'password'}
-              className={`${field} pr-11`}
-              value={password}
-              onChange={(e) => setPassword(e.currentTarget.value)}
-              placeholder={mode === 'signin' ? 'Enter your password' : 'Create a password'}
-              autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-              required
-            />
-            <button
-              type="button"
-              className="absolute inset-y-0 right-0 grid size-11 cursor-pointer place-items-center rounded-lg text-zinc-400 transition-colors hover:text-white"
-              onClick={() => setShowPassword(!showPassword)}
-              aria-label={showPassword ? 'Hide password' : 'Show password'}
-            >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                aria-hidden="true"
-              >
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                <circle cx="12" cy="12" r="3" />
-                {showPassword && <path d="M3 3l18 18" />}
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        {mode === 'signin' && factorRequired && (
-          <div className="grid gap-2">
-            {usingBackup ? (
-              <label className="grid gap-1.5 text-sm font-medium">
-                Backup code
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <label className="text-[13px] font-medium text-zinc-200" htmlFor="dev-password">
+                  Password
+                </label>
+                {mode === 'signin' && (
+                  <Link scroll={false} href="/control/login/recovery" className={quiet}>
+                    Forgot password?
+                  </Link>
+                )}
+              </div>
+              <div className="relative">
                 <input
-                  className={field}
-                  autoComplete="one-time-code"
-                  maxLength={27}
-                  value={factorCode}
-                  onChange={(e) => setFactorCode(e.currentTarget.value)}
+                  id="dev-password"
+                  minLength={mode === 'signup' ? 8 : undefined}
+                  type={showPassword ? 'text' : 'password'}
+                  className={`${field} pr-11`}
+                  value={password}
+                  onChange={(e) => setPassword(e.currentTarget.value)}
+                  placeholder={mode === 'signin' ? 'Enter your password' : 'Create a password'}
+                  autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
                   required
                 />
-              </label>
-            ) : (
-              <>
-                <p className="text-sm font-medium">Authenticator code</p>
-                <OtpInput value={factorCode} onChange={setFactorCode} disabled={submitting} />
-              </>
+                <button
+                  type="button"
+                  className="absolute inset-y-0 right-0 grid size-11 cursor-pointer place-items-center rounded-lg text-zinc-400 transition-colors hover:text-white"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    aria-hidden="true"
+                  >
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                    {showPassword && <path d="M3 3l18 18" />}
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            {mode === 'signin' && factorRequired && (
+              <div className="grid gap-2">
+                {usingBackup ? (
+                  <label className="grid gap-1.5 text-sm font-medium">
+                    Backup code
+                    <input
+                      className={field}
+                      autoComplete="one-time-code"
+                      maxLength={27}
+                      value={factorCode}
+                      onChange={(e) => setFactorCode(e.currentTarget.value)}
+                      required
+                    />
+                  </label>
+                ) : (
+                  <>
+                    <p className="text-sm font-medium">Authenticator code</p>
+                    <OtpInput value={factorCode} onChange={setFactorCode} disabled={submitting} />
+                  </>
+                )}
+                <button
+                  className={`${quiet} min-h-11 cursor-pointer justify-self-start`}
+                  type="button"
+                  onClick={() => {
+                    setUsingBackup(!usingBackup);
+                    setFactorCode('');
+                    setErrorMessage('');
+                  }}
+                >
+                  {usingBackup ? 'Use an authenticator code' : 'Use a backup code'}
+                </button>
+              </div>
             )}
-            <button
-              className={`${quiet} min-h-11 cursor-pointer justify-self-start`}
-              type="button"
-              onClick={() => {
-                setUsingBackup(!usingBackup);
-                setFactorCode('');
-                setErrorMessage('');
-              }}
-            >
-              {usingBackup ? 'Use an authenticator code' : 'Use a backup code'}
-            </button>
-          </div>
+          </>
         )}
-        <Submit loading={submitting}>{mode === 'signin' ? 'Sign in' : 'Create workspace'}</Submit>
+        <Submit loading={submitting}>
+          {mode === 'signin'
+            ? 'Sign in'
+            : isOtpStep
+              ? 'Verify & create workspace'
+              : 'Continue with email'}
+        </Submit>
       </form>
       <SwitchMode>
         {mode === 'signin' ? 'New to Signet? ' : 'Already have a workspace? '}
