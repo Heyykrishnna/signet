@@ -431,6 +431,41 @@ pub fn smtp_configured(config: &AppConfig) -> bool {
         .is_some_and(|host| !host.trim().is_empty())
 }
 
+pub async fn send_developer_verification_email(
+    config: &AppConfig,
+    recipient: &str,
+    display_name: &str,
+    otp: &str,
+    expires_in_secs: u64,
+) -> Result<(), AppError> {
+    if !smtp_configured(config) {
+        let is_prod = std::env::var("APP_ENV")
+            .is_ok_and(|value| value.trim().eq_ignore_ascii_case("production"));
+        if is_prod {
+            return Err(AppError::Validation(
+                "Verification email delivery is unavailable".to_string(),
+            ));
+        }
+        warn!("SMTP host not configured; skipping developer verification email dispatch");
+        return Ok(());
+    }
+
+    let brand = EmailBrand {
+        app_name: config.smtp_from_name.clone(),
+        primary_color: "#e6f18c".to_string(),
+        support_email: None,
+    };
+    send_branded_otp_email(
+        config,
+        &brand,
+        recipient,
+        display_name,
+        otp,
+        expires_in_secs,
+    )
+    .await
+}
+
 pub async fn send_developer_recovery_email(
     config: &AppConfig,
     recipient: &str,
