@@ -231,6 +231,12 @@ export interface DeveloperAuthResponse {
   token: string;
 }
 
+export interface DeveloperSignUpInitiatedResponse {
+  status: string;
+  email: string;
+  message: string;
+}
+
 export interface WorkspaceSummary {
   id: string;
   slug: string;
