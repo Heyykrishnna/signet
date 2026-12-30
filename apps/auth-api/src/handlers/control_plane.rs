@@ -18,6 +18,7 @@ use crate::repositories::db::{begin_tx, commit_tx};
 use crate::repositories::tenants::{self as tenant_repo, WorkspaceLogoUpdate, WorkspaceWithRole};
 use crate::services::control_auth::{
     self, attach_dev_auth_cookies, clear_dev_auth_cookies, DeveloperProfileResponse,
+    DeveloperSignUpInitiatedResponse,
 };
 use crate::services::control_plane::{
     self, ApplicationWithEnvironments, CreatedApplicationOutput, CreatedCredentialOutput,
@@ -34,6 +35,17 @@ pub struct DeveloperSignUpRequest {
     pub password: String,
     pub display_name: String,
     pub workspace_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeveloperVerifySignUpRequest {
+    pub email: String,
+    pub code: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeveloperResendOtpRequest {
+    pub email: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,10 +133,28 @@ fn parse_env_kind(raw: &str) -> Result<EnvironmentKind, AppError> {
 
 pub async fn developer_sign_up(
     State(state): State<AppState>,
+    Json(body): Json<DeveloperSignUpRequest>,
+) -> Result<(StatusCode, Json<DeveloperSignUpInitiatedResponse>), AppError> {
+    let (response, _) = control_auth::initiate_developer_sign_up(
+        &state.db,
+        &state.redis,
+        &state.config,
+        &body.email,
+        &body.password,
+        &body.display_name,
+        body.workspace_name.as_deref(),
+    )
+    .await?;
+
+    Ok((StatusCode::ACCEPTED, Json(response)))
+}
+
+pub async fn developer_verify_sign_up(
+    State(state): State<AppState>,
     ip: Option<Extension<ResolvedClientIp>>,
     headers: HeaderMap,
     jar: CookieJar,
-    Json(body): Json<DeveloperSignUpRequest>,
+    Json(body): Json<DeveloperVerifySignUpRequest>,
 ) -> Result<(StatusCode, CookieJar, Json<DeveloperAuthResponse>), AppError> {
     let ip = ip.map(|Extension(ip)| ip.0.to_string());
     let client = SignInClient {
@@ -137,13 +167,12 @@ pub async fn developer_sign_up(
             .get(developer_security::devices::COOKIE_NAME)
             .map(axum_extra::extract::cookie::Cookie::value),
     };
-    let (developer, token) = control_auth::register_developer(
+    let (developer, token) = control_auth::verify_developer_sign_up(
         &state.db,
+        &state.redis,
         &state.config,
         &body.email,
-        &body.password,
-        &body.display_name,
-        body.workspace_name.as_deref(),
+        &body.code,
         client,
     )
     .await?;
@@ -154,6 +183,16 @@ pub async fn developer_sign_up(
         jar,
         Json(DeveloperAuthResponse { developer, token }),
     ))
+}
+
+pub async fn developer_resend_sign_up_otp(
+    State(state): State<AppState>,
+    Json(body): Json<DeveloperResendOtpRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    control_auth::resend_developer_sign_up_otp(&state.redis, &state.config, &body.email).await?;
+    Ok(Json(json!({
+        "message": "If a pending sign-up exists for this email, a new verification code has been sent"
+    })))
 }
 
 pub async fn developer_sign_in(
