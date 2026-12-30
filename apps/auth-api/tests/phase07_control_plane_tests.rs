@@ -690,4 +690,161 @@ mod live_phase07_control_plane_suite {
         assert_eq!(persisted, "Studio and Labs");
     }
 
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL and TEST_REDIS_URL"]
+    async fn sign_up_requires_email_verification_before_creating_developer_or_workspace() {
+        let (app, db) = build_test_app().await;
+        let email = format!("verify-gate-{}@example.test", Uuid::new_v4());
+        let peer = [127, 0, 9, 44];
+
+        let init_res = send_request_from(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/control/auth/sign-up")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": email,
+                        "password": "StrongPassword123!",
+                        "display_name": "Pending Dev",
+                        "workspace_name": "Pending Workspace"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            peer,
+        )
+        .await;
+        assert_eq!(init_res.status(), StatusCode::ACCEPTED);
+        let init_body = read_json(init_res).await;
+        assert_eq!(init_body["status"], "pending_verification");
+        assert_eq!(init_body["email"], email);
+
+        let dev_count =
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM developers WHERE email = $1")
+                .bind(&email)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(dev_count, 0);
+
+        let ws_count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM developer_workspaces WHERE name = 'Pending Workspace'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(ws_count, 0);
+
+        let bad_verify = send_request_from(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/control/auth/sign-up/verify")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": email,
+                        "code": "000000"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            [127, 0, 9, 45],
+        )
+        .await;
+        assert_eq!(bad_verify.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let redis_url =
+            std::env::var("TEST_REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6399".into());
+        crate::support::set_pending_developer_otp_for_test(&redis_url, &email, "654321").await;
+
+        let verify_res = send_request_from(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/control/auth/sign-up/verify")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": email,
+                        "code": "654321"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            [127, 0, 9, 46],
+        )
+        .await;
+        assert_eq!(verify_res.status(), StatusCode::CREATED);
+        let verify_body = read_json(verify_res).await;
+        assert_eq!(verify_body["developer"]["email"], email);
+        assert_eq!(verify_body["developer"]["email_verified"], true);
+        let token = verify_body["token"].as_str().unwrap();
+
+        let ws_res = send_request(
+            &app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/v1/control/workspaces")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(ws_res.status(), StatusCode::OK);
+        let workspaces = read_json(ws_res).await;
+        assert_eq!(workspaces[0]["name"], "Pending Workspace");
+
+        let resend_after_verify = send_request_from(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/control/auth/sign-up/resend-otp")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "email": email }).to_string()))
+                .unwrap(),
+            [127, 0, 9, 47],
+        )
+        .await;
+        assert_eq!(
+            resend_after_verify.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        let unverified_email = format!("unverified-{}@example.test", Uuid::new_v4());
+        let unverified_hash =
+            auth_api::services::password_hasher::hash_password_async("StrongPassword123!".into())
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO developers (email, password_hash, display_name, email_verified, status) \
+             VALUES ($1, $2, 'Unverified Dev', FALSE, 'active')",
+        )
+        .bind(&unverified_email)
+        .bind(&unverified_hash)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let unverified_sign_in = send_request_from(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/control/auth/sign-in")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": unverified_email,
+                        "password": "StrongPassword123!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            [127, 0, 9, 48],
+        )
+        .await;
+        assert_eq!(unverified_sign_in.status(), StatusCode::FORBIDDEN);
+    }
 }
