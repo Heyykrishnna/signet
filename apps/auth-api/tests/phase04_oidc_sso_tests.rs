@@ -537,6 +537,16 @@ mod live_postgres_phase04_tests {
         assert!(loc1.contains("/portal/login"));
         let tx_ferrum = q1.get("tx").expect("tx param").clone();
 
+        sqlx::query(
+            "INSERT INTO application_oauth_providers (environment_id, provider, enabled)
+             VALUES ($1, 'github', true), ($1, 'google', false), ($2, 'google', true)",
+        )
+        .bind(ferrum.env_id)
+        .bind(elysiar.env_id)
+        .execute(&state.db)
+        .await
+        .unwrap();
+
         let tx_ctx_res = send_request(
             &app,
             Request::builder()
@@ -549,6 +559,7 @@ mod live_postgres_phase04_tests {
         assert_eq!(tx_ctx_res.status(), StatusCode::OK);
         let tx_ctx = read_json(tx_ctx_res).await;
         assert_eq!(tx_ctx["application_name"], "Ferrum");
+        assert_eq!(tx_ctx["social_providers"], json!(["github"]));
         let portal_csrf = tx_ctx["csrf_token"].as_str().unwrap().to_string();
 
         let login_res = send_request(
