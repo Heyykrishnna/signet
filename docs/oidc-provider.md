@@ -58,6 +58,26 @@ The IdP inspects its first-party `HttpOnly`, `SameSite=Lax` cookie (`__Host-idp_
    - `consent_required` → routes to `/portal/consent?tx=<id>` (or returns `error=consent_required` when `prompt=none`).
    - `invite_only` → redirects back with `error=access_denied`.
 
+### Hosted Google and GitHub sign-in
+
+Enable each provider separately in the application's environment. The hosted page reads `social_providers` from the original authorization transaction. An absent or disabled provider is unavailable even when platform credentials exist.
+
+Set `ISSUER_URL` to the browser-facing API origin and `PORTAL_ORIGIN` to the web origin. Include the portal in `CORS_ORIGINS`. Use HTTPS and `COOKIE_SECURE=true` in production. Keep the portal and API on the same site and use the issuer host for browser API requests so the browser sends the host-only sign-in cookie. For local development, use the same hostname for both ports.
+
+| Provider | Register this exact callback with the provider | Platform credentials |
+| --- | --- | --- |
+| Google | `{ISSUER_URL}/v1/client/auth/oauth/google/callback` | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` |
+| GitHub | `{ISSUER_URL}/v1/client/auth/oauth/github/callback` | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` |
+
+Use the callback displayed in the environment settings. Choose platform credentials or save a client ID and secret for that environment. Rotate secrets at the provider and update the corresponding credential source together. The hosted callback is derived from the issuer, independently of the direct Client API redirect settings. The application still registers its own final OIDC redirect separately.
+
+1. Start an ordinary OIDC authorization request. A provider button posts `{"csrf_token":"…"}` to `/oauth2/portal/transactions/{tx}/oauth/{provider}/start`. The response supplies `authorization_url` and a ten-minute HttpOnly, SameSite=Lax cookie. Starting again replaces the pending browser sign-in.
+2. The provider returns to the registered callback using GET. The server checks the browser binding, consumes state once and exchanges the code with PKCE. Provider tokens stay on the server. Cancellation or failure returns to the login screen for retry.
+3. A linked provider subject identifies a returning user. A verified email can create a new account when enrollment permits. An existing email without that provider link requires the original sign-in method. The portal never merges accounts by email.
+4. If MFA is enabled, the browser returns to the login screen and posts `csrf_token` and `second_factor_code` to `/oauth2/portal/transactions/{tx}/oauth/factor`. Successful authentication follows the same SSO, consent and code issuance rules as password login.
+
+No database migration is required. The pending sign-in uses the existing authorization transaction metadata.
+
 ### Step 3: Exchange Code at `/oauth2/token`
 
 ```http
