@@ -953,34 +953,7 @@ pub async fn portal_login_with_mfa(
     ip_address: Option<&str>,
 ) -> Result<(PortalInteractionOutcome, String), AppError> {
     let mut tx = begin_tx(db).await?;
-    let row = sqlx::query_as::<_, OidcTxRow>(
-        r#"
-        SELECT id, environment_id, nonce, code_challenge, code_challenge_method, redirect_uri,
-               scope, user_id, status, expires_at, consumed_at,
-               issued_app_session_id, sso_session_id, request_metadata
-        FROM authentication_transactions
-        WHERE id = $1 AND flow_type = 'oidc_authorize'
-        FOR UPDATE
-        "#,
-    )
-    .bind(tx_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| AppError::InvalidToken("Authorization transaction not found".to_string()))?;
-
-    if !matches!(row.status.as_str(), "pending" | "authenticated") || Utc::now() > row.expires_at {
-        return Err(AppError::InvalidToken(
-            "Authorization transaction expired or already consumed".to_string(),
-        ));
-    }
-
-    let meta: OidcTxMetadata = serde_json::from_value(row.request_metadata.clone())
-        .map_err(|e| AppError::Internal(format!("Corrupted tx metadata: {e}")))?;
-
-    if !constant_time_str_eq(&meta.portal_csrf_token, csrf_token.trim()) {
-        return Err(AppError::Forbidden("Invalid portal CSRF token".to_string()));
-    }
-
+    let (row, meta) = lock_login(&mut tx, tx_id, Some(csrf_token)).await?;
     let env = tenant_repo::find_environment_by_id(&mut *tx, row.environment_id)
         .await?
         .ok_or_else(|| AppError::Unauthorized("Environment not found".to_string()))?;
@@ -1012,6 +985,78 @@ pub async fn portal_login_with_mfa(
         return Err(AppError::InvalidCredentials);
     }
 
+    finish_login(
+        db,
+        config,
+        tx,
+        row,
+        meta,
+        env,
+        user,
+        "pwd",
+        second_factor_code,
+        user_agent,
+        ip_address,
+    )
+    .await
+}
+
+async fn lock_login(
+    tx: &mut PgTx<'_>,
+    tx_id: Uuid,
+    csrf_token: Option<&str>,
+) -> Result<(OidcTxRow, OidcTxMetadata), AppError> {
+    let row = sqlx::query_as::<_, OidcTxRow>(
+        r#"
+        SELECT id, environment_id, nonce, code_challenge, code_challenge_method, redirect_uri,
+               scope, user_id, status, expires_at, consumed_at,
+               issued_app_session_id, sso_session_id, request_metadata
+        FROM authentication_transactions
+        WHERE id = $1 AND flow_type = 'oidc_authorize'
+        FOR UPDATE
+        "#,
+    )
+    .bind(tx_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| AppError::InvalidToken("Authorization transaction not found".to_string()))?;
+
+    if !matches!(row.status.as_str(), "pending" | "authenticated") || Utc::now() > row.expires_at {
+        return Err(AppError::InvalidToken(
+            "Authorization transaction expired or already consumed".to_string(),
+        ));
+    }
+
+    let meta: OidcTxMetadata = serde_json::from_value(row.request_metadata.clone())
+        .map_err(|e| AppError::Internal(format!("Corrupted tx metadata: {e}")))?;
+
+    if csrf_token.is_some_and(|token| !constant_time_str_eq(&meta.portal_csrf_token, token.trim()))
+    {
+        return Err(AppError::Forbidden("Invalid portal CSRF token".to_string()));
+    }
+
+    Ok((row, meta))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_login(
+    db: &PgPool,
+    config: &AppConfig,
+    mut tx: PgTx<'_>,
+    row: OidcTxRow,
+    meta: OidcTxMetadata,
+    env: ApplicationEnvironment,
+    user: User,
+    method: &str,
+    second_factor_code: Option<&str>,
+    user_agent: Option<&str>,
+    ip_address: Option<&str>,
+) -> Result<(PortalInteractionOutcome, String), AppError> {
+    let tx_id = row.id;
+    if row.request_metadata.get("social").is_some() {
+        sqlx::query("UPDATE authentication_transactions SET request_metadata = request_metadata - 'social' WHERE id = $1")
+            .bind(tx_id).execute(&mut *tx).await?;
+    }
     if !user.is_active() {
         return Err(AppError::Forbidden(
             "Global user account is suspended or inactive".to_string(),
@@ -1026,7 +1071,7 @@ pub async fn portal_login_with_mfa(
 
     let user_mfa_enabled =
         crate::services::account_security::is_user_mfa_enabled(db, user.id).await?;
-    let mut amr = vec!["pwd".to_string()];
+    let mut amr = vec![method.to_string()];
     let mut acr = "aal1".to_string();
 
     if user_mfa_enabled {
