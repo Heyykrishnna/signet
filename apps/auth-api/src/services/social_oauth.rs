@@ -81,8 +81,8 @@ fn generate_random_token() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-pub async fn resolve_provider_credentials(
-    db: &PgPool,
+pub async fn resolve_provider_credentials<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     config: &AppConfig,
     environment_id: EnvironmentId,
     provider: &str,
@@ -224,28 +224,45 @@ pub async fn start_social_oauth(
     )
     .await?;
 
-    let authorization_url = match normalized_provider.as_str() {
-        "google" => format!(
-            "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope=openid%20email%20profile&state={}&nonce={}&code_challenge={}&code_challenge_method=S256",
-            urlencoding::encode(&creds.client_id),
-            urlencoding::encode(&redirect_uri),
-            urlencoding::encode(&state),
-            urlencoding::encode(&nonce),
-            urlencoding::encode(&code_challenge)
-        ),
-        "github" => format!(
-            "https://github.com/login/oauth/authorize?client_id={}&redirect_uri={}&scope=read%3Auser%20user%3Aemail&state={}&code_challenge={}&code_challenge_method=S256",
-            urlencoding::encode(&creds.client_id),
-            urlencoding::encode(&redirect_uri),
-            urlencoding::encode(&state),
-            urlencoding::encode(&code_challenge)
-        ),
-        _ => unreachable!(),
-    };
-
+    let authorization_url = authorization_url(
+        &normalized_provider,
+        &creds.client_id,
+        &redirect_uri,
+        &state,
+        &nonce,
+        &code_challenge,
+    )?;
     Ok(SocialOAuthStartResponse {
         authorization_url,
         state,
+    })
+}
+
+pub(crate) fn authorization_url(
+    provider: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    state: &str,
+    nonce: &str,
+    code_challenge: &str,
+) -> Result<String, AppError> {
+    Ok(match provider {
+        "google" => format!(
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope=openid%20email%20profile&state={}&nonce={}&code_challenge={}&code_challenge_method=S256",
+            urlencoding::encode(client_id),
+            urlencoding::encode(redirect_uri),
+            urlencoding::encode(state),
+            urlencoding::encode(nonce),
+            urlencoding::encode(code_challenge)
+        ),
+        "github" => format!(
+            "https://github.com/login/oauth/authorize?client_id={}&redirect_uri={}&scope=read%3Auser%20user%3Aemail&state={}&code_challenge={}&code_challenge_method=S256",
+            urlencoding::encode(client_id),
+            urlencoding::encode(redirect_uri),
+            urlencoding::encode(state),
+            urlencoding::encode(code_challenge)
+        ),
+        _ => return Err(AppError::Validation("Unsupported provider".into())),
     })
 }
 
