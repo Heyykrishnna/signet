@@ -362,9 +362,12 @@ mod live_postgres_phase03_tests {
         )
         .await;
 
+        let signup_csrf = auth_api::middleware::generate_csrf_token();
         let verify = Request::builder()
             .method(Method::POST)
             .uri("/v1/control/auth/sign-up/verify")
+            .header("cookie", format!("csrf_token={signup_csrf}"))
+            .header("x-csrf-token", signup_csrf)
             .header("content-type", "application/json")
             .body(Body::from(
                 json!({
