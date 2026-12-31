@@ -475,7 +475,16 @@ async fn exchange_google_code(
         .as_str()
         .ok_or_else(|| AppError::OidcError("Missing Google id_token".to_string()))?;
 
-    validate_google_id_token_nonce(id_token, expected_nonce)?;
+    let keys = client
+        .get("https://www.googleapis.com/oauth2/v3/certs")
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|_| AppError::OidcError("Google signing keys unavailable".into()))?
+        .json::<jsonwebtoken::jwk::JwkSet>()
+        .await
+        .map_err(|_| AppError::OidcError("Invalid Google signing keys".into()))?;
+    let subject = verify_google_token(id_token, &keys, &creds.client_id, expected_nonce)?;
 
     let userinfo_res = client
         .get("https://openidconnect.googleapis.com/v1/userinfo")
@@ -499,6 +508,9 @@ async fn exchange_google_code(
         .as_str()
         .ok_or_else(|| AppError::OidcError("Missing sub in Google profile".to_string()))?
         .to_string();
+    if sub != subject {
+        return Err(AppError::InvalidToken("Google profile mismatch".into()));
+    }
     let email = profile["email"]
         .as_str()
         .ok_or_else(|| AppError::OidcError("Missing email in Google profile".to_string()))?
@@ -694,38 +706,7 @@ pub async fn complete_social_login_with_identity(
                 "Registration for this application is invite-only".to_string(),
             ));
         }
-        let mut new_user = User::new(
-            normalized_email.clone(),
-            identity.display_name.clone(),
-            None,
-        );
-        new_user.email_verified = identity.email_verified;
-        new_user.avatar_url = identity.avatar_url.clone();
-        let created = user_repo::create_user(&mut *tx, new_user).await?;
-        let uid = UserId::from_uuid(created.id);
-        let verified_at = if identity.email_verified {
-            Some(Utc::now())
-        } else {
-            None
-        };
-        let email_row =
-            global_identity::create_user_email(&mut *tx, uid, &normalized_email, verified_at, true)
-                .await?;
-        sqlx::query("UPDATE users SET primary_email_id = $2 WHERE id = $1")
-            .bind(created.id)
-            .bind(email_row.id)
-            .execute(&mut *tx)
-            .await?;
-        global_identity::link_oauth_account(
-            &mut *tx,
-            uid,
-            &identity.provider,
-            &identity.provider_user_id,
-            Some(&normalized_email),
-            identity.email_verified,
-        )
-        .await?;
-        created
+        create_social_user(&mut tx, &identity, normalized_email).await?
     };
 
     if !user.is_active() {
@@ -873,4 +854,80 @@ fn shared_oauth_client() -> Result<reqwest::Client, AppError> {
         .as_ref()
         .cloned()
         .map_err(|error| AppError::Internal(error.clone()))
+}
+
+pub(crate) async fn create_social_user(
+    tx: &mut crate::repositories::db::PgTx<'_>,
+    identity: &VerifiedSocialIdentity,
+    normalized_email: String,
+) -> Result<User, AppError> {
+    let mut new_user = User::new(
+        normalized_email.clone(),
+        identity.display_name.clone(),
+        None,
+    );
+    new_user.email_verified = identity.email_verified;
+    new_user.avatar_url = identity.avatar_url.clone();
+    let created = user_repo::create_user(&mut **tx, new_user).await?;
+    let uid = UserId::from_uuid(created.id);
+    let verified_at = if identity.email_verified {
+        Some(Utc::now())
+    } else {
+        None
+    };
+    let email_row =
+        global_identity::create_user_email(&mut **tx, uid, &normalized_email, verified_at, true)
+            .await?;
+    sqlx::query("UPDATE users SET primary_email_id = $2 WHERE id = $1")
+        .bind(created.id)
+        .bind(email_row.id)
+        .execute(&mut **tx)
+        .await?;
+    global_identity::link_oauth_account(
+        &mut **tx,
+        uid,
+        &identity.provider,
+        &identity.provider_user_id,
+        Some(&normalized_email),
+        identity.email_verified,
+    )
+    .await?;
+    Ok(created)
+}
+
+fn verify_google_token(
+    token: &str,
+    keys: &jsonwebtoken::jwk::JwkSet,
+    client_id: &str,
+    nonce: &str,
+) -> Result<String, AppError> {
+    use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+    let invalid = || AppError::InvalidToken("Invalid Google ID token".into());
+    let header = decode_header(token).map_err(|_| invalid())?;
+    let key = keys
+        .find(header.kid.as_deref().ok_or_else(invalid)?)
+        .ok_or_else(invalid)?;
+    let key = DecodingKey::from_jwk(key).map_err(|_| invalid())?;
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_issuer(&["https://accounts.google.com", "accounts.google.com"]);
+    validation.set_audience(&[client_id]);
+    validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+    validation.validate_nbf = true;
+    let claims = decode::<serde_json::Value>(token, &key, &validation)
+        .map_err(|_| invalid())?
+        .claims;
+    if claims["nonce"].as_str() != Some(nonce)
+        || claims["aud"].as_str() != Some(client_id)
+        || claims.get("azp").is_some_and(|azp| azp != client_id)
+        || claims["iat"]
+            .as_i64()
+            .is_none_or(|iat| iat > Utc::now().timestamp() + 60)
+    {
+        return Err(invalid());
+    }
+    claims["sub"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(invalid)
 }
