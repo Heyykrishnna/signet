@@ -487,6 +487,234 @@ mod live_postgres_phase04_tests {
         .await
     }
 
+    async fn linked_github_with_mfa(
+        state: &AppState,
+        app: &OidcApp,
+        subject: &str,
+        email: &str,
+    ) -> String {
+        use auth_api::repositories::{global_identity, users};
+        use auth_api::services::account_security;
+        create_global_user_on_ferrum(state, app, email, "HostedMfaPass123!").await;
+        let user = users::find_user_by_email(&state.db, email)
+            .await
+            .unwrap()
+            .unwrap();
+        global_identity::link_oauth_account(
+            &state.db,
+            auth_api::models::UserId::from_uuid(user.id),
+            "github",
+            subject,
+            Some(email),
+            true,
+        )
+        .await
+        .unwrap();
+        let enrollment =
+            account_security::enroll_totp_with_config(&state.db, &state.config, user.id, email)
+                .await
+                .unwrap();
+        let secret = account_security::base32_decode(&enrollment.secret).unwrap();
+        let code =
+            account_security::compute_totp_code(&secret, chrono::Utc::now().timestamp() as u64);
+        assert!(account_security::confirm_totp_with_config(
+            &state.db,
+            &state.config,
+            user.id,
+            &code
+        )
+        .await
+        .unwrap());
+        code
+    }
+
+    async fn verify_hosted_factor(app: &Router, base: &str, csrf: &str, cookie: &str, code: &str) {
+        let request = |otp: &str| {
+            Request::post(format!("{base}/oauth/factor"))
+                .header(CONTENT_TYPE, "application/json")
+                .header(COOKIE, cookie)
+                .body(Body::from(
+                    json!({"csrf_token":csrf,"second_factor_code":otp}).to_string(),
+                ))
+                .unwrap()
+        };
+        let invalid = send_request(app, request("invalid")).await;
+        assert!(invalid.status().is_client_error());
+        assert!(extract_cookie_pair(&invalid, "idp_sso_session").is_none());
+        let result = send_request(app, request(code)).await;
+        assert_eq!(result.status(), StatusCode::OK);
+        assert!(extract_cookie_pair(&result, "idp_sso_session").is_some());
+        assert_eq!(read_json(result).await["action"], "consent");
+        assert!(send_request(app, request(code))
+            .await
+            .status()
+            .is_client_error());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to PostgreSQL 16"]
+    async fn hosted_social_auth_binds_provider_browser_and_oidc_transaction() {
+        use auth_api::services::oidc_provider::social::{self, BrowserLogin, Callback};
+        use auth_api::services::social_oauth::VerifiedSocialIdentity;
+        let (app, state) = build_live_test_env().await;
+        let (first, second) =
+            provision_oidc_apps(&app, &state, "auto_join", "consent_required").await;
+        let github_id = Uuid::new_v4().to_string();
+        let email = format!("{}@example.com", Uuid::new_v4());
+        let otp = linked_github_with_mfa(&state, &first, &github_id, &email).await;
+        for (provider, client) in [("google", first), ("github", second)] {
+            let (verifier, challenge) = generate_pkce_s256_pair();
+            let uri=format!("/oauth2/authorize?client_id={}&redirect_uri={}&response_type=code&scope=openid%20email&state=app-state&nonce=app-nonce&code_challenge={challenge}&code_challenge_method=S256",
+                client.env_id,urlencoding::encode(&client.redirect_uri));
+            let authorization =
+                send_request(&app, Request::get(uri).body(Body::empty()).unwrap()).await;
+            let id = parse_location_query(&authorization).1["tx"].clone();
+            let base = format!("/oauth2/portal/transactions/{id}");
+            let context = read_json(
+                send_request(&app, Request::get(&base).body(Body::empty()).unwrap()).await,
+            )
+            .await;
+            let csrf = context["csrf_token"].as_str().unwrap();
+            let start = |value: &str| {
+                Request::post(format!("{base}/oauth/{provider}/start"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({"csrf_token":value}).to_string()))
+                    .unwrap()
+            };
+            assert_eq!(
+                send_request(&app, start(csrf)).await.status(),
+                StatusCode::FORBIDDEN
+            );
+            sqlx::query("INSERT INTO application_oauth_providers (environment_id, provider, enabled) VALUES ($1,$2,true)")
+                .bind(client.env_id).bind(provider).execute(&state.db).await.unwrap();
+            assert_eq!(
+                send_request(&app, start("bad")).await.status(),
+                StatusCode::FORBIDDEN
+            );
+            let callback = format!("/v1/client/auth/oauth/{provider}/callback");
+            for mode in ["cancel", "disabled", "success"] {
+                let res = send_request(&app, start(csrf)).await;
+                assert_eq!(res.status(), StatusCode::OK);
+                let cookie = extract_cookie_pair(&res, "portal_social").unwrap();
+                assert!(res.headers()["set-cookie"]
+                    .to_str()
+                    .unwrap()
+                    .contains("HttpOnly"));
+                let response = read_json(res).await;
+                let url = Url::parse(response["authorization_url"].as_str().unwrap()).unwrap();
+                let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
+                assert_eq!(
+                    params["redirect_uri"],
+                    format!("https://auth.phase04.test{callback}")
+                );
+                assert_eq!(params["code_challenge_method"], "S256");
+                let browser_secret = cookie.split_once('.').unwrap().1;
+                assert!(auth_api::services::oidc_provider::verify_pkce_s256(
+                    browser_secret,
+                    &params["code_challenge"]
+                ));
+                let token = &params["state"];
+                let cancel = |binding: &str| {
+                    Request::get(format!("{callback}?state={token}&error=access_denied"))
+                        .header(COOKIE, binding)
+                        .body(Body::empty())
+                        .unwrap()
+                };
+                let invalid_cookie = format!("portal_social={id}.{}", generate_pkce_s256_pair().0);
+                assert_eq!(
+                    parse_location_query(&send_request(&app, cancel(&invalid_cookie)).await).1
+                        ["social"],
+                    "failed"
+                );
+                if mode == "cancel" {
+                    assert_eq!(
+                        parse_location_query(&send_request(&app, cancel(&cookie)).await).1
+                            ["social"],
+                        "cancelled"
+                    );
+                } else if mode == "disabled" {
+                    for enabled in [false, true] {
+                        sqlx::query("UPDATE application_oauth_providers SET enabled=$2 WHERE environment_id=$1")
+                            .bind(client.env_id).bind(enabled).execute(&state.db).await.unwrap();
+                        if !enabled {
+                            assert_eq!(
+                                parse_location_query(&send_request(&app, cancel(&cookie)).await).1
+                                    ["social"],
+                                "failed"
+                            );
+                        }
+                    }
+                    continue;
+                } else {
+                    let login = BrowserLogin {
+                        id: id.parse().unwrap(),
+                        verifier: browser_secret,
+                        user_agent: None,
+                        ip: None,
+                    };
+                    let result = social::callback(
+                        &state,
+                        login,
+                        provider,
+                        token,
+                        Some("test-code"),
+                        async |name, _, code, redirect, secret, nonce| {
+                            assert_eq!(name, provider);
+                            assert_eq!(code, "test-code");
+                            assert_eq!(redirect, params["redirect_uri"]);
+                            assert_eq!(secret, browser_secret);
+                            if provider == "google" {
+                                assert_eq!(nonce, params["nonce"]);
+                            }
+                            Ok(VerifiedSocialIdentity {
+                                provider: name.to_owned(),
+                                provider_user_id: github_id.clone(),
+                                email: if provider == "github" {
+                                    email.clone()
+                                } else {
+                                    format!("{}@example.com", Uuid::new_v4())
+                                },
+                                email_verified: true,
+                                display_name: "Hosted".into(),
+                                avatar_url: None,
+                            })
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    if provider == "google" {
+                        let Callback::SignedIn(outcome, session) = result else {
+                            panic!("expected hosted session")
+                        };
+                        assert!(!session.is_empty());
+                        let url = Url::parse(&outcome.redirect_url.unwrap()).unwrap();
+                        let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
+                        assert_eq!(params["state"], "app-state");
+                        assert_eq!(
+                            exchange_code(
+                                &app,
+                                &client.env_id.to_string(),
+                                &params["code"],
+                                &client.redirect_uri,
+                                &verifier
+                            )
+                            .await
+                            .status(),
+                            StatusCode::OK
+                        );
+                    } else {
+                        assert!(matches!(result, Callback::Factor));
+                        verify_hosted_factor(&app, &base, csrf, &cookie, &otp).await;
+                    }
+                }
+                assert_eq!(
+                    parse_location_query(&send_request(&app, cancel(&cookie)).await).1["social"],
+                    "failed"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL pointing to PostgreSQL 16"]
     async fn oidc_discovery_and_dual_app_sso_ferrum_to_elysiar_no_second_password() {
