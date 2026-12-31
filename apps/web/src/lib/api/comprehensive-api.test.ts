@@ -254,6 +254,18 @@ describe('portalApi and developerSecurityApi and users/sessionsApi coverage', ()
       'post',
       '/oauth2/portal/transactions/tx1/consent'
     ],
+    [
+      'startSocial',
+      () => portalApi.startSocial('tx/1', 'github', 'c'),
+      'post',
+      '/oauth2/portal/transactions/tx%2F1/oauth/github/start'
+    ],
+    [
+      'verifySocialFactor',
+      () => portalApi.verifySocialFactor('tx/1', 'c', '123456'),
+      'post',
+      '/oauth2/portal/transactions/tx%2F1/oauth/factor'
+    ],
     ['getAccount', () => portalApi.getAccount(), 'get', '/oauth2/portal/account'],
     [
       'revokeSsoSession',
