@@ -198,11 +198,11 @@ mod live_postgres_phase04_tests {
             login_lockout_duration_secs: 900,
             verification_code_expiry_secs: 900,
             password_reset_expiry_secs: 900,
-            google_client_id: None,
-            google_client_secret: None,
+            google_client_id: Some(Uuid::new_v4().to_string()),
+            google_client_secret: Some(Uuid::new_v4().to_string()),
             google_redirect_uri: None,
-            github_client_id: None,
-            github_client_secret: None,
+            github_client_id: Some(Uuid::new_v4().to_string()),
+            github_client_secret: Some(Uuid::new_v4().to_string()),
             github_redirect_uri: None,
             cors_origins: vec!["http://localhost:3000".to_string()],
             cookie_secure: false,
@@ -305,12 +305,15 @@ mod live_postgres_phase04_tests {
             "123456",
         )
         .await;
+        let signup_csrf = auth_api::middleware::csrf::generate_csrf_token();
 
         let res = send_request(
             app,
             Request::builder()
                 .method(Method::POST)
                 .uri("/v1/control/auth/sign-up/verify")
+                .header(COOKIE, format!("csrf_token={signup_csrf}"))
+                .header("x-csrf-token", signup_csrf)
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
