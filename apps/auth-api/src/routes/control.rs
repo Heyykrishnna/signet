@@ -316,7 +316,8 @@ pub fn client_v1_routes() -> Router<AppState> {
         )
         .route(
             "/auth/oauth/:provider/callback",
-            post(client_auth::client_oauth_callback),
+            post(client_auth::client_oauth_callback)
+                .get(crate::handlers::oidc_provider::social::callback),
         )
         .layer(auth_rate_limit_layer());
 

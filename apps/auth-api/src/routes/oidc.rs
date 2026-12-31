@@ -8,6 +8,14 @@ use crate::AppState;
 pub fn oidc_routes() -> Router<AppState> {
     let auth_endpoints = Router::new()
         .route("/authorize", get(oidc_provider::oauth2_authorize))
+        .route(
+            "/portal/transactions/:tx_id/oauth/:provider/start",
+            post(oidc_provider::social::start),
+        )
+        .route(
+            "/portal/transactions/:tx_id/oauth/factor",
+            post(oidc_provider::social::factor),
+        )
         .route("/token", post(oidc_provider::oauth2_token))
         .route("/revoke", post(oidc_provider::oauth2_revoke))
         .route(
