@@ -18,6 +18,21 @@ pub const ALLOWED_SECRET_SCOPES: &[&str] = &[
     "*",
 ];
 
+pub const DEFAULT_SECRET_SCOPES: &[&str] = &[
+    "users:read",
+    "users:write",
+    "sessions:read",
+    "sessions:revoke",
+    "sync:read",
+];
+
+pub fn default_secret_scopes() -> Vec<String> {
+    DEFAULT_SECRET_SCOPES
+        .iter()
+        .map(|scope| (*scope).to_string())
+        .collect()
+}
+
 pub struct GeneratedSecretKey {
     pub prefix: String,
     pub plaintext: String,

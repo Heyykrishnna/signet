@@ -14,6 +14,7 @@ import { Button } from '$lib/components/Button';
 import { CopyButton } from '$lib/components/CopyButton';
 import { DeleteButton } from '$lib/components/DeleteButton';
 import { Dropdown } from '$lib/components/Dropdown';
+import { SelectionRow } from '$lib/components/SelectionRow';
 import { addToast } from '$lib/components/Toast';
 import {
   validateDomainForEnv,
@@ -24,6 +25,25 @@ import { showOneTimeSecret } from '$lib/stores/control';
 import { DeleteApplicationModal } from './DeleteApplicationModal';
 import { SectionHeader } from './SectionHeader';
 import { UriListManager, type UriListManagerHandle } from './UriListManager';
+
+const DEFAULT_SECRET_SCOPES = [
+  'users:read',
+  'users:write',
+  'sessions:read',
+  'sessions:revoke',
+  'sync:read'
+] as const;
+
+const SECRET_SCOPE_OPTIONS = [
+  'users:read',
+  'users:write',
+  'sessions:read',
+  'sessions:revoke',
+  'sync:read',
+  'orgs:read',
+  'orgs:manage',
+  '*'
+] as const;
 
 interface KeysDomainsPanelProps {
   appId: string;
@@ -50,6 +70,7 @@ function KeysDomainsInner({
 }: KeysDomainsPanelProps) {
   const [credType, setCredType] = useState<CredentialType>('secret');
   const [credName, setCredName] = useState('');
+  const [selectedScopes, setSelectedScopes] = useState<string[]>([...DEFAULT_SECRET_SCOPES]);
   const [creatingCred, setCreatingCred] = useState(false);
 
   const [domainInput, setDomainInput] = useState(envKind === 'development' ? 'localhost:5174' : '');
@@ -69,16 +90,30 @@ function KeysDomainsInner({
   const [addingDomain, setAddingDomain] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
 
+  function toggleScope(scope: string) {
+    setSelectedScopes((prev) =>
+      prev.includes(scope) ? prev.filter((item) => item !== scope) : [...prev, scope]
+    );
+  }
+
   async function handleCreateCredential(e: FormEvent) {
     e.preventDefault();
     if (!canMutate) return;
+    if (credType === 'secret' && selectedScopes.length === 0) {
+      addToast('Select at least one permission scope for a secret key', 'warning');
+      return;
+    }
     setCreatingCred(true);
     try {
       const res = await controlApi.createCredential(appId, envKind, {
         credential_type: credType,
-        name: credName.trim() || `${envKind} ${credType} key`
+        name: credName.trim() || `${envKind} ${credType} key`,
+        ...(credType === 'secret' ? { scopes: selectedScopes } : {})
       });
       setCredName('');
+      if (credType === 'secret') {
+        setSelectedScopes([...DEFAULT_SECRET_SCOPES]);
+      }
       if (res.secret_plaintext) {
         showOneTimeSecret({
           title: 'Secret Key Created',
@@ -215,37 +250,56 @@ function KeysDomainsInner({
           </p>
         </div>
 
-        <form
-          className="flex min-w-0 flex-wrap items-center gap-2 [&>button]:h-10 [&>input]:max-w-full"
-          onSubmit={(e) => void handleCreateCredential(e)}
-        >
-          <Dropdown
-            label="Credential type"
-            value={credType}
-            onChange={setCredType}
-            disabled={!canMutate}
-            options={[
-              { value: 'secret', label: 'Secret key (sk_*)' },
-              { value: 'publishable', label: 'Publishable key (pk_*)' }
-            ]}
-          />
-          <input
-            className={`${controlField} flex-1 basis-50`}
-            type="text"
-            value={credName}
-            onChange={(e) => setCredName(e.currentTarget.value)}
-            placeholder="Key label (e.g. Backend Sync Worker)"
-            disabled={!canMutate}
-            required
-          />
-          <Button
-            type="submit"
-            size="sm"
-            loading={creatingCred}
-            disabled={!canMutate || creatingCred}
-          >
-            Create Key
-          </Button>
+        <form className="flex flex-col gap-3" onSubmit={(e) => void handleCreateCredential(e)}>
+          <div className="flex min-w-0 flex-wrap items-center gap-2 [&>button]:h-10 [&>input]:max-w-full">
+            <Dropdown
+              label="Credential type"
+              value={credType}
+              onChange={setCredType}
+              disabled={!canMutate}
+              options={[
+                { value: 'secret', label: 'Secret key (sk_*)' },
+                { value: 'publishable', label: 'Publishable key (pk_*)' }
+              ]}
+            />
+            <input
+              className={`${controlField} flex-1 basis-50`}
+              type="text"
+              value={credName}
+              onChange={(e) => setCredName(e.currentTarget.value)}
+              placeholder="Key label (e.g. Backend Sync Worker)"
+              disabled={!canMutate}
+              required
+            />
+            <Button
+              type="submit"
+              size="sm"
+              loading={creatingCred}
+              disabled={
+                !canMutate || creatingCred || (credType === 'secret' && selectedScopes.length === 0)
+              }
+            >
+              Create Key
+            </Button>
+          </div>
+
+          {credType === 'secret' ? (
+            <div className="flex flex-col gap-2">
+              <span className="text-xs text-brand-text-secondary">Secret Key Scopes</span>
+              <div className="flex flex-wrap gap-1.5">
+                {SECRET_SCOPE_OPTIONS.map((scope) => (
+                  <SelectionRow
+                    key={scope}
+                    label={scope}
+                    compact
+                    checked={selectedScopes.includes(scope)}
+                    disabled={!canMutate}
+                    onChange={() => toggleScope(scope)}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : null}
         </form>
 
         <div className="@container overflow-x-auto rounded-lg border border-brand-border">
@@ -260,6 +314,9 @@ function KeysDomainsInner({
                 </th>
                 <th className="border-b border-brand-border bg-brand-surface px-3.5 py-2.5 text-xs text-brand-text-secondary">
                   Key / Prefix
+                </th>
+                <th className="border-b border-brand-border bg-brand-surface px-3.5 py-2.5 text-xs text-brand-text-secondary">
+                  Scopes
                 </th>
                 <th className="border-b border-brand-border bg-brand-surface px-3.5 py-2.5 text-xs text-brand-text-secondary">
                   Status
@@ -293,6 +350,29 @@ function KeysDomainsInner({
                       </span>
                     ) : (
                       <span>{c.key_prefix}••••••••</span>
+                    )}
+                  </td>
+                  <td
+                    data-label="Scopes"
+                    className="border-b border-brand-border px-3.5 py-3 text-xs text-brand-text-secondary"
+                  >
+                    {c.credential_type === 'secret' ? (
+                      c.scopes.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {c.scopes.map((scope) => (
+                            <span
+                              key={scope}
+                              className="rounded border border-brand-border bg-brand-surface-input px-1.5 py-0.5 font-mono text-[11px] text-brand-text-primary"
+                            >
+                              {scope}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-brand-text-muted italic">None</span>
+                      )
+                    ) : (
+                      <span className="text-brand-text-muted">Public client</span>
                     )}
                   </td>
                   <td

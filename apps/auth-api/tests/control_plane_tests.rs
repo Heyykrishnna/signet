@@ -7,7 +7,7 @@ mod support;
 
 use auth_api::models::EnvironmentKind;
 use auth_api::services::credentials::{
-    constant_time_hash_eq, generate_publishable_key, generate_secret_key,
+    constant_time_hash_eq, default_secret_scopes, generate_publishable_key, generate_secret_key,
     key_matches_environment_kind, validate_secret_scopes,
 };
 use auth_api::services::domains::{
@@ -73,6 +73,11 @@ fn test_secret_scope_validation() {
 
     assert!(validate_secret_scopes(&[]).is_err());
     assert!(validate_secret_scopes(&["admin:superpower".to_string()]).is_err());
+
+    let defaults = default_secret_scopes();
+    assert!(defaults.iter().any(|s| s == "users:read"));
+    assert!(defaults.iter().any(|s| s == "sessions:read"));
+    assert_eq!(validate_secret_scopes(&defaults).unwrap(), defaults);
 }
 
 #[test]
@@ -413,6 +418,60 @@ mod live_control_plane_http_suite {
         assert_eq!(
             send_request(&app, ping_ok_req).await.status(),
             StatusCode::OK
+        );
+
+        let default_prod_sk_req = Request::builder()
+            .method(Method::POST)
+            .uri(format!(
+                "/v1/control/applications/{app_id}/environments/production/credentials"
+            ))
+            .header("authorization", format!("Bearer {dev_a_token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "credential_type": "secret",
+                    "name": "Production Backend Key"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let default_prod_sk_res = send_request(&app, default_prod_sk_req).await;
+        assert_eq!(default_prod_sk_res.status(), StatusCode::CREATED);
+        let default_prod_sk_body = read_json(default_prod_sk_res).await;
+        let prod_scopes: Vec<String> = default_prod_sk_body["credential"]["scopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert!(prod_scopes.iter().any(|s| s == "users:read"));
+        assert!(prod_scopes.iter().any(|s| s == "sessions:read"));
+        let default_prod_sk = default_prod_sk_body["secret_plaintext"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(default_prod_sk.starts_with("sk_live_"));
+
+        let prod_ping_req = Request::builder()
+            .method(Method::GET)
+            .uri("/v1/backend/ping")
+            .header("authorization", format!("Bearer {default_prod_sk}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            send_request(&app, prod_ping_req).await.status(),
+            StatusCode::OK
+        );
+
+        let prod_session_req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/v1/backend/sessions/{}", uuid::Uuid::new_v4()))
+            .header("authorization", format!("Bearer {default_prod_sk}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            send_request(&app, prod_session_req).await.status(),
+            StatusCode::NOT_FOUND
         );
 
         let low_scope_req = Request::builder()

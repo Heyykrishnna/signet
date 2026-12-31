@@ -163,13 +163,7 @@ pub async fn create_application(
     let (prod_pk_prefix, prod_pk) =
         cred_service::generate_publishable_key(EnvironmentKind::Production);
     let dev_sk = cred_service::generate_secret_key(EnvironmentKind::Development);
-    let default_scopes = vec![
-        "users:read".to_string(),
-        "users:write".to_string(),
-        "sessions:read".to_string(),
-        "sessions:revoke".to_string(),
-        "sync:read".to_string(),
-    ];
+    let default_scopes = cred_service::default_secret_scopes();
 
     let mut tx = begin_tx(db).await?;
     let app = tenant_repo::create_application(&mut *tx, workspace_id, &clean_slug, clean_name)
@@ -511,9 +505,9 @@ pub async fn create_credential(
             }
         }
         CredentialType::Secret => {
-            let validated_scopes = cred_service::validate_secret_scopes(
-                &scopes.unwrap_or_else(|| vec!["users:read".to_string(), "sync:read".to_string()]),
-            )?;
+            let default_scopes = cred_service::default_secret_scopes();
+            let validated_scopes =
+                cred_service::validate_secret_scopes(scopes.as_deref().unwrap_or(&default_scopes))?;
             let generated = cred_service::generate_secret_key(kind);
             let created = tenant_repo::create_secret_credential(
                 &mut *tx,
