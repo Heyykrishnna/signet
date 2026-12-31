@@ -67,7 +67,9 @@ pub fn build_router(state: AppState) -> Router {
         .layer(TimeoutLayer::new(Duration::from_secs(30)))
         .layer(CatchPanicLayer::new())
         .layer(axum::middleware::from_fn(telemetry_correlation_middleware))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
+            tracing::debug_span!("request", method = %request.method(), path = request.uri().path())
+        }))
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
         .layer(axum::middleware::from_fn_with_state(
