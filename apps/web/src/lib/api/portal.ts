@@ -58,7 +58,21 @@ export interface PortalLogoutResponse {
   revoked_app_sessions: number;
 }
 
+export type SocialProvider = 'google' | 'github';
+
 export const portalApi = {
+  startSocial: (txId: string, provider: SocialProvider, csrf: string) =>
+    apiClient.post<{ authorization_url: string }>(
+      `/oauth2/portal/transactions/${encodeURIComponent(txId)}/oauth/${provider}/start`,
+      { csrf_token: csrf }
+    ),
+
+  verifySocialFactor: (txId: string, csrf: string, code: string) =>
+    apiClient.post<PortalInteractionOutcome>(
+      `/oauth2/portal/transactions/${encodeURIComponent(txId)}/oauth/factor`,
+      { csrf_token: csrf, second_factor_code: code }
+    ),
+
   getTransaction: (txId: string, options?: RequestOptions) =>
     apiClient.get<PortalTransactionContext>(
       `/oauth2/portal/transactions/${encodeURIComponent(txId)}`,
