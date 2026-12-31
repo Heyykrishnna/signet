@@ -330,13 +330,9 @@ pub async fn portal_get_transaction(
     Path(tx_id): Path<Uuid>,
 ) -> Result<Json<PortalTransactionContext>, AppError> {
     let sso_cookie = extract_sso_cookie(&headers, &state.config);
-    let ctx = oidc_provider::get_portal_transaction_context(
-        &state.db,
-        &state.config,
-        tx_id,
-        sso_cookie.as_deref(),
-    )
-    .await?;
+    let ctx =
+        oidc_provider::get_portal_transaction_context(&state.db, tx_id, sso_cookie.as_deref())
+            .await?;
     Ok(Json(ctx))
 }
 

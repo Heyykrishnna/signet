@@ -848,7 +848,6 @@ pub async fn handle_authorize(
 
 pub async fn get_portal_transaction_context(
     db: &PgPool,
-    config: &AppConfig,
     tx_id: Uuid,
     raw_sso_cookie: Option<&str>,
 ) -> Result<PortalTransactionContext, AppError> {
@@ -885,13 +884,14 @@ pub async fn get_portal_transaction_context(
         .map_err(|e| AppError::Internal(format!("Corrupted tx metadata: {e}")))?;
     let active_sso = resolve_active_sso_session(db, raw_sso_cookie).await?;
 
-    let mut social_providers = Vec::new();
-    if config.google_client_id.is_some() {
-        social_providers.push("google".to_string());
-    }
-    if config.github_client_id.is_some() {
-        social_providers.push("github".to_string());
-    }
+    let social_providers = sqlx::query_scalar::<_, String>(
+        "SELECT provider FROM application_oauth_providers
+         WHERE environment_id = $1 AND enabled AND provider IN ('google', 'github')
+         ORDER BY provider DESC",
+    )
+    .bind(row.environment_id)
+    .fetch_all(db)
+    .await?;
 
     let scopes = row
         .scope
