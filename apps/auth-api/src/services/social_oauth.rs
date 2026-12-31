@@ -393,7 +393,7 @@ pub async fn exchange_platform_oauth_code(
     .await
 }
 
-async fn exchange_provider_code_with_creds(
+pub(crate) async fn exchange_provider_code_with_creds(
     normalized_provider: &str,
     creds: &ResolvedOAuthProviderCredentials,
     code: &str,
@@ -562,6 +562,8 @@ async fn exchange_github_code(
         .map_err(|e| AppError::OidcError(format!("GitHub user fetch failed: {e}")))?;
 
     let user_json: serde_json::Value = user_res
+        .error_for_status()
+        .map_err(|_| AppError::OidcError("GitHub profile unavailable".into()))?
         .json()
         .await
         .map_err(|e| AppError::OidcError(e.to_string()))?;
@@ -586,6 +588,8 @@ async fn exchange_github_code(
         .map_err(|e| AppError::OidcError(format!("GitHub emails fetch failed: {e}")))?;
 
     let emails_json: Vec<serde_json::Value> = emails_res
+        .error_for_status()
+        .map_err(|_| AppError::OidcError("GitHub email unavailable".into()))?
         .json()
         .await
         .map_err(|e| AppError::OidcError(e.to_string()))?;
