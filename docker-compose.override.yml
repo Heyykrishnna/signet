@@ -21,6 +21,7 @@ services:
     working_dir: /app/apps/web
     volumes:
       - ./apps/web:/app/apps/web
+      - ./docs/guides:/app/docs/guides:ro
       - ./packages/shared-types:/app/packages/shared-types
       - /app/node_modules
       - /app/apps/web/node_modules

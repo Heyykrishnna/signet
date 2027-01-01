@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   output: 'standalone',
   outputFileTracingRoot: path.join(import.meta.dirname, '../../'),
+  outputFileTracingIncludes: { '/docs{,/**}': ['../../docs/guides/*.md'] },
   env: {
     NEXT_PUBLIC_API_BASE_URL:
       process.env.NEXT_PUBLIC_API_BASE_URL ?? process.env.PUBLIC_API_BASE_URL ?? '',
