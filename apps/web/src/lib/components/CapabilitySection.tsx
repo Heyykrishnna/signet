@@ -118,10 +118,6 @@ export function CapabilitySection() {
     >
       <div className="mx-auto max-w-6xl px-5 sm:px-8">
         <div className="mx-auto max-w-2xl text-center">
-          <p className="inline-flex items-center gap-2 rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 font-mono text-[11px] font-medium tracking-wide text-zinc-600 uppercase">
-            <span className="size-1.5 rounded-full bg-blue-600" aria-hidden="true" />
-            Core Capabilities
-          </p>
           <h2 className="mt-4 font-heading text-[clamp(1.75rem,3.4vw,2.5rem)] leading-[1.12] font-medium tracking-[-0.03em] text-balance text-zinc-900">
             Everything you need for application auth.
           </h2>
