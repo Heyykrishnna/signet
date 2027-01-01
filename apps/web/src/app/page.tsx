@@ -180,7 +180,7 @@ export default function HomePage() {
       className="min-h-dvh w-full bg-white font-sans text-zinc-900 [--color-text-muted:currentColor] [--font-heading:landing-manrope,system-ui,sans-serif] [--font-mono:landing-jetbrains-mono,monospace] [--font-sans:landing-inter,system-ui,sans-serif]"
     >
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
+        <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-2 px-3 sm:px-8">
           <Link
             href="/"
             aria-label="Signet home"
@@ -189,7 +189,15 @@ export default function HomePage() {
             <SignetLogo variant="dark" height={20} />
           </Link>
 
-          <LandingHeaderCtas />
+          <div className="flex items-center gap-3 sm:gap-5">
+            <Link
+              href="/docs"
+              className="text-[13px] font-medium text-zinc-600 hover:text-zinc-950"
+            >
+              Docs
+            </Link>
+            <LandingHeaderCtas />
+          </div>
         </div>
       </header>
 

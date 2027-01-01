@@ -435,6 +435,10 @@ export function AccountMenu({
                 </SidebarDropdownItem>
               </>
             ) : null}
+            <SidebarDropdownItem href="/docs">
+              <ControlIcon name="folder" />
+              <span>Documentation</span>
+            </SidebarDropdownItem>
             <SidebarDropdownSeparator />
             <SidebarDropdownItem disabled={signingOut} tone="danger" onSelect={onSignOut}>
               <ControlIcon name="logout" />
