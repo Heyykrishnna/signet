@@ -18,9 +18,9 @@ export function AppShell({
   children: ReactNode;
 }) {
   const pathname = usePathname();
-  const isLandingRoute = pathname === '/';
+  const isPublicSite = pathname === '/' || pathname === '/docs' || pathname.startsWith('/docs/');
   const isFullBleedRoute =
-    isLandingRoute ||
+    isPublicSite ||
     pathname.startsWith('/control') ||
     pathname.startsWith('/portal') ||
     pathname === '/login' ||
@@ -38,7 +38,7 @@ export function AppShell({
   return (
     <InitialAuthContext.Provider value={initialUser}>
       <InitialDeveloperContext.Provider value={initialDeveloper}>
-        {isLandingRoute ? (
+        {isPublicSite ? (
           <div className="min-h-dvh w-full bg-white pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-zinc-900 scheme-light">
             {children}
           </div>
